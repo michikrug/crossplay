@@ -68,3 +68,14 @@ inline void petArtName(const PetCoreState& pet, const PetPose pose, const PetIdl
     }
   }
 }
+
+// The egg frame for `taps` taps so far (0, 1 or 2), or the open egg once hatched.
+inline void petEggName(const uint8_t taps, const bool opened, const bool mask, char (&out)[40]) {
+  const char* base = opened ? "egg_open" : taps >= 2 ? "egg_crack_two" : taps >= 1 ? "egg_crack_one" : "egg_intact";
+  snprintf(out, sizeof(out), "%s%s", base, mask ? "_mask" : "");
+}
+
+// The nest it sits in, which cracks along with the egg.
+inline const char* petEggNestName(const uint8_t taps, const bool opened) {
+  return opened ? "egg_nest_hatched" : taps >= 2 ? "egg_nest_cracked" : taps >= 1 ? "egg_nest_chip" : "egg_nest_intact";
+}

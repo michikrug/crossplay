@@ -1,0 +1,44 @@
+#pragma once
+
+// What happens to the pet beyond daily care: hatching, the personality choice and
+// growing up. The decisions only; the screens are BunnyActivity's. Freestanding,
+// so host-tests/bunnypet drives it.
+
+#include "PetCore.h"
+
+// A new pet is an egg. It does not age until it hatches (pet_core_apply_environment).
+inline PetCoreState petNewEgg() {
+  PetCoreState egg = {};
+  egg.stage = PetLifeStage::Egg;
+  return egg;
+}
+
+// Egg -> a fresh hatchling (growth 10, love 18, as in Bunny). The clock stamps
+// carry over: the next catch-up must measure from now, not from the factory zero.
+inline void petHatch(PetCoreState& pet) {
+  const uint32_t day = pet.current_day_key;
+  const uint32_t stamp = pet.last_rtc_epoch_seconds;
+  pet = PetCoreState{};
+  pet.current_day_key = day;
+  pet.last_rtc_epoch_seconds = stamp;
+}
+
+enum class PetStep : uint8_t {
+  None,
+  ChoosePersonality,  // the scores are too close: ask the owner
+  Evolve,             // grown enough and well enough cared for: move up a stage
+};
+
+// Settles what is due after growth or care changed. A child at its growth limit
+// takes the personality its scores clearly favour; only a near-tie is asked about.
+// Updates evolution_ready; the caller applies the step.
+inline PetStep petLifecycleStep(PetCoreState& pet, const PetCoreProfile& profile) {
+  if (pet.stage == PetLifeStage::Child && pet.branch == PetPersonalityBranch::Undecided &&
+      pet.growth >= pet_core_growth_limit(pet, profile)) {
+    const PetPersonalityDecision decision = pet_core_personality_decision(pet);
+    if (decision.automatic_branch == PetPersonalityBranch::Undecided) return PetStep::ChoosePersonality;
+    pet_core_choose_personality(pet, decision.automatic_branch);
+  }
+  pet.evolution_ready = pet_core_can_evolve(pet, profile);
+  return pet.evolution_ready ? PetStep::Evolve : PetStep::None;
+}

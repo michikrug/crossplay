@@ -12,7 +12,7 @@
 
 #include "../../components/UITheme.h"
 #include "../Shelf.h"
-#include "PetArt.h"
+#include "PetLifecycle.h"
 #include "PetTime.h"
 #include "fontIds.h"
 
@@ -25,6 +25,25 @@ constexpr int kSegmentGap = 4;
 constexpr int kSegmentHeight = 6;
 // How long the feeding, petting or playing pose shows before the rabbit idles again.
 constexpr unsigned long kPoseMs = 1500;
+constexpr unsigned long kHatchedMs = 2400;
+constexpr unsigned long kEvolvedMs = 2600;
+constexpr uint8_t kHatchTaps = 3;
+
+// The three paths a child can take into youth; Bunny's wording.
+struct Path {
+  const char* title;
+  const char* name;
+  PetPersonalityBranch branch;
+};
+constexpr Path kPaths[] = {
+    {"SHARE A SNACK", "FOODIE PATH", PetPersonalityBranch::Foodie},
+    {"STAY CLOSE", "AFFECTIONATE PATH", PetPersonalityBranch::Affectionate},
+    {"RACE OUTSIDE", "ACTIVE PATH", PetPersonalityBranch::Active},
+};
+constexpr int kPathHeight = 110;
+constexpr int kPathGap = 18;
+
+bool due(const unsigned long until) { return static_cast<long>(millis() - until) >= 0; }
 
 // "hatchling" -> "HATCHLING", plus the personality once it has one.
 void stageLabel(const PetCoreState& pet, char (&out)[32]) {
@@ -66,29 +85,57 @@ bool BunnyActivity::loadRabbit() {
   return rabbitMask_.load(name);
 }
 
+bool BunnyActivity::loadHomeArt() {
+  nest_ = {};
+  return room_.load("room") && loadRabbit() && feedIcon_.load("feed_icon") && petIcon_.load("pet_icon") &&
+         playIcon_.load("play_icon") && loveIcon_.load("love_icon");
+}
+
+bool BunnyActivity::loadEggArt() {
+  const bool opened = screen_ == Screen::Hatched;
+  char name[40];
+  petEggName(eggTaps_, opened, false, name);
+  if (!rabbit_.load(name)) return false;
+  petEggName(eggTaps_, opened, true, name);
+  return rabbitMask_.load(name) && nest_.load(petEggNestName(eggTaps_, opened));
+}
+
+void BunnyActivity::showHome() {
+  screen_ = Screen::Home;
+  pose_ = PetPose::Idle;
+  artOk_ = loadHomeArt();
+  requestUpdate();
+}
+
 void BunnyActivity::onEnter() {
   Activity::onEnter();
   if (!store_.load(pet_)) {
-    pet_ = PetCoreState{};
-    LOG_INF("BNY", "No save: new pet");
+    pet_ = petNewEgg();
+    LOG_INF("BNY", "No save: new egg");
   }
   pet_core_sanitize(pet_, pet_core_production_profile());
   // A save written mid-action must not reopen mid-action.
   if (pet_.activity == PetActivity::Eating || pet_.activity == PetActivity::Playing ||
-      pet_.activity == PetActivity::Petting) {
+      pet_.activity == PetActivity::Petting || pet_.activity == PetActivity::Evolving) {
     pet_.activity = PetActivity::Idle;
   }
   catchUp(true);
 
-  // Loaded once here and dropped in onExit(): render() runs per refresh and must not touch the SD card.
-  artOk_ = room_.load("room") && loadRabbit() && feedIcon_.load("feed_icon") && petIcon_.load("pet_icon") &&
-           playIcon_.load("play_icon") && loveIcon_.load("love_icon");
-  requestUpdate();
+  // Loaded here and dropped in onExit(): render() runs per refresh and must not touch the SD card.
+  if (pet_.stage == PetLifeStage::Egg) {
+    screen_ = Screen::Egg;
+    artOk_ = loadEggArt();
+    requestUpdate();
+    return;
+  }
+  showHome();
+  checkLifecycle();
 }
 
 void BunnyActivity::onExit() {
   catchUp(false);
   room_ = {};
+  nest_ = {};
   rabbit_ = {};
   rabbitMask_ = {};
   feedIcon_ = {};
@@ -98,10 +145,12 @@ void BunnyActivity::onExit() {
   Activity::onExit();
 }
 
-int BunnyActivity::roomY() const {
+int BunnyActivity::bodyTop() const {
   const auto& metrics = UITheme::getInstance().getMetrics();
-  return metrics.topPadding + metrics.headerHeight + metrics.verticalSpacing + 96;
+  return metrics.topPadding + metrics.headerHeight + metrics.verticalSpacing;
 }
+
+int BunnyActivity::roomY() const { return bodyTop() + 96; }
 
 int BunnyActivity::actionBarY() const { return roomY() + room_.height() + 12; }
 
@@ -113,22 +162,87 @@ void BunnyActivity::care(const int cell) {
   pet_core_apply_action(pet_, kActions[cell], pet_core_production_profile());
   persist();
   pose_ = kPoses[cell];
-  poseUntilMs_ = millis() + kPoseMs;
+  untilMs_ = millis() + kPoseMs;
   if (loadRabbit()) requestUpdate();
 }
 
+void BunnyActivity::tapEgg() {
+  if (++eggTaps_ >= kHatchTaps) {
+    petHatch(pet_);
+    persist();
+    screen_ = Screen::Hatched;
+    untilMs_ = millis() + kHatchedMs;
+  }
+  artOk_ = loadEggArt();
+  requestUpdate();
+}
+
+void BunnyActivity::chooseTapped(const int y) {
+  const int top = bodyTop() + 90;
+  const int index = (y - top) / (kPathHeight + kPathGap);
+  if (y < top || index >= static_cast<int>(sizeof(kPaths) / sizeof(kPaths[0]))) return;
+  pet_core_choose_personality(pet_, kPaths[index].branch);
+  persist();
+  checkLifecycle();
+}
+
+void BunnyActivity::grow() {
+  pet_core_evolve(pet_, pet_core_production_profile());
+  pet_.activity = PetActivity::Idle;
+  persist();
+  screen_ = Screen::Evolved;
+  pose_ = PetPose::Idle;
+  untilMs_ = millis() + kEvolvedMs;
+  artOk_ = loadHomeArt();
+  requestUpdate();
+}
+
+void BunnyActivity::checkLifecycle() {
+  switch (petLifecycleStep(pet_, pet_core_production_profile())) {
+    case PetStep::ChoosePersonality:
+      screen_ = Screen::Choose;
+      requestUpdate();
+      break;
+    case PetStep::Evolve:
+      grow();
+      break;
+    case PetStep::None:
+      // Home keeps showing; a branch chosen by the scores may still have changed the label.
+      requestUpdate();
+      break;
+  }
+}
+
 void BunnyActivity::loop() {
-  if (artOk_) {
-    if (pose_ != PetPose::Idle && static_cast<long>(millis() - poseUntilMs_) >= 0) {
-      pose_ = PetPose::Idle;
-      pet_.activity = PetActivity::Idle;
-      if (loadRabbit()) requestUpdate();
-    }
-    int tapX = 0;
-    int tapY = 0;
-    if (pose_ == PetPose::Idle && mappedInput.wasScreenTapped(tapX, tapY) && tapY >= actionBarY()) {
-      care(std::clamp(tapX * 3 / renderer.getScreenWidth(), 0, 2));
-    }
+  int tapX = 0;
+  int tapY = 0;
+  const bool tapped = mappedInput.wasScreenTapped(tapX, tapY);
+
+  switch (screen_) {
+    case Screen::Egg:
+      if (tapped && artOk_) tapEgg();
+      break;
+    case Screen::Hatched:
+      if (tapped || due(untilMs_)) showHome();
+      break;
+    case Screen::Choose:
+      if (tapped) chooseTapped(tapY);
+      break;
+    case Screen::Evolved:
+      if (tapped || due(untilMs_)) showHome();
+      break;
+    case Screen::Home:
+      if (!artOk_) break;
+      if (pose_ != PetPose::Idle && due(untilMs_)) {
+        pose_ = PetPose::Idle;
+        pet_.activity = PetActivity::Idle;
+        if (loadRabbit()) requestUpdate();
+        // Care just paid out growth: this is when a stage can become due.
+        checkLifecycle();
+      } else if (pose_ == PetPose::Idle && tapped && tapY >= actionBarY()) {
+        care(std::clamp(tapX * 3 / renderer.getScreenWidth(), 0, 2));
+      }
+      break;
   }
 
   // An app never names where Back goes; the shelf puts it back in whichever
@@ -140,7 +254,7 @@ void BunnyActivity::loop() {
 }
 
 // Growth bar and the three needs, in Bunny's order: growth and love on top,
-// fullness and energy beneath. Returns nothing; the caller lays out from y.
+// fullness and energy beneath. The caller lays out from y.
 void BunnyActivity::drawStats(const int y) const {
   const int sw = renderer.getScreenWidth();
   const auto& profile = pet_core_production_profile();
@@ -181,7 +295,6 @@ void BunnyActivity::drawStats(const int y) const {
 }
 
 // Feed, pet and play, three equal cells under a rule with dotted dividers.
-// Display only for now: the taps arrive with the interaction step.
 void BunnyActivity::drawActionBar(const int y) const {
   const int sw = renderer.getScreenWidth();
   const int cell = sw / 3;
@@ -200,6 +313,103 @@ void BunnyActivity::drawActionBar(const int y) const {
   }
 }
 
+// The room with the rabbit on its rug. The mask cuts the rabbit out of the room
+// lines behind it, then the art goes on top.
+void BunnyActivity::drawRoomAndRabbit(const int roomTop) const {
+  const int sw = renderer.getScreenWidth();
+  room_.draw(renderer, (sw - room_.width()) / 2, roomTop);
+  const int rx = (sw - rabbit_.width()) / 2;
+  const int ry = roomTop + 185 - rabbit_.height() / 2;
+  rabbitMask_.draw(renderer, rx, ry, false);
+  rabbit_.draw(renderer, rx, ry);
+}
+
+void BunnyActivity::renderHome() {
+  const int sw = renderer.getScreenWidth();
+  drawStats(bodyTop());
+  drawRoomAndRabbit(roomY());
+  const int barY = actionBarY();
+  drawActionBar(barY);
+
+  char day[16];
+  snprintf(day, sizeof(day), "DAY %u", static_cast<unsigned>(pet_.day));
+  renderer.drawText(UI_10_FONT_ID, (sw - renderer.getTextWidth(UI_10_FONT_ID, day)) / 2, barY + 150, day);
+}
+
+void BunnyActivity::renderEgg() {
+  const int sw = renderer.getScreenWidth();
+  const bool opened = screen_ == Screen::Hatched;
+  const int top = bodyTop() + 24;
+
+  renderer.drawCenteredText(UI_12_FONT_ID, top, opened ? "WELCOME, LITTLE ONE!" : "A NEW FRIEND IS HERE");
+  renderer.drawCenteredText(UI_10_FONT_ID, top + 34,
+                            opened ? "OUR DAYS TOGETHER BEGIN NOW" : "SOMETHING WARM IS WAITING INSIDE");
+
+  // One dot per tap, filled as they land.
+  for (uint8_t i = 0; i < kHatchTaps; ++i) {
+    const int x = sw / 2 - 22 + i * 22;
+    const bool filled = opened || i < eggTaps_;
+    for (int dy = -6; dy <= 6; ++dy) {
+      for (int dx = -6; dx <= 6; ++dx) {
+        const int d = dx * dx + dy * dy;
+        if (filled ? d <= 36 : (d <= 36 && d >= 20)) renderer.drawPixel(x + dx, top + 84 + dy);
+      }
+    }
+  }
+
+  const int eggCenterY = top + 250;
+  nest_.draw(renderer, (sw - nest_.width()) / 2, eggCenterY + 80 - nest_.height() / 2);
+  const int ex = (sw - rabbit_.width()) / 2;
+  const int ey = eggCenterY - rabbit_.height() / 2;
+  rabbitMask_.draw(renderer, ex, ey, false);
+  rabbit_.draw(renderer, ex, ey);
+
+  const char* status = "TAP THE EGG GENTLY";
+  const char* hint = "THREE TAPS TO WELCOME IT";
+  if (opened) {
+    status = "HELLO, LITTLE ONE!";
+    hint = "YOUR FIRST DAY STARTS NOW";
+  } else if (eggTaps_ >= 2) {
+    status = "TWO LITTLE EARS!";
+    hint = "ONE MORE GENTLE TAP";
+  } else if (eggTaps_ >= 1) {
+    status = "A TINY CRACK APPEARED!";
+    hint = "IT CAN HEAR YOU NOW";
+  }
+  const int boxY = top + 440;
+  renderer.drawRect(40, boxY, sw - 80, 100);
+  renderer.drawRect(43, boxY + 3, sw - 86, 94);
+  renderer.drawCenteredText(UI_12_FONT_ID, boxY + 24, status);
+  renderer.drawCenteredText(UI_10_FONT_ID, boxY + 62, hint);
+}
+
+void BunnyActivity::renderChoose() {
+  const int sw = renderer.getScreenWidth();
+  const int top = bodyTop();
+  renderer.drawCenteredText(UI_12_FONT_ID, top + 8, "CHOOSE OUR NEXT ADVENTURE");
+  renderer.drawCenteredText(UI_10_FONT_ID, top + 44, "ONE LAST MOMENT TOGETHER");
+
+  for (int i = 0; i < static_cast<int>(sizeof(kPaths) / sizeof(kPaths[0])); ++i) {
+    const int y = top + 90 + i * (kPathHeight + kPathGap);
+    renderer.drawRect(45, y, sw - 90, kPathHeight);
+    renderer.drawRect(48, y + 3, sw - 96, kPathHeight - 6);
+    renderer.drawCenteredText(UI_12_FONT_ID, y + 26, kPaths[i].title);
+    renderer.drawCenteredText(UI_10_FONT_ID, y + 66, kPaths[i].name);
+  }
+  renderer.drawCenteredText(UI_10_FONT_ID, top + 90 + 3 * (kPathHeight + kPathGap) + 8,
+                            "THIS CHOICE SHAPES THE YOUTH STAGE");
+}
+
+void BunnyActivity::renderEvolved() {
+  char label[32];
+  stageLabel(pet_, label);
+  const int top = bodyTop();
+  renderer.drawCenteredText(UI_12_FONT_ID, top + 8, "LOOK HOW I GREW!");
+  drawRoomAndRabbit(top + 60);
+  renderer.drawCenteredText(UI_12_FONT_ID, top + 60 + room_.height() + 24, label);
+  renderer.drawCenteredText(UI_10_FONT_ID, top + 60 + room_.height() + 64, "TAP TO CONTINUE");
+}
+
 void BunnyActivity::render(RenderLock&&) {
   const auto& metrics = UITheme::getInstance().getMetrics();
   const int sw = renderer.getScreenWidth();
@@ -210,31 +420,29 @@ void BunnyActivity::render(RenderLock&&) {
   stageLabel(pet_, title);
   GUI.drawHeader(renderer, Rect{0, metrics.topPadding, sw, metrics.headerHeight}, title);
 
-  const int bodyY = metrics.topPadding + metrics.headerHeight + metrics.verticalSpacing;
-  if (!artOk_) {
+  const bool needsArt = screen_ != Screen::Choose;
+  if (needsArt && !artOk_) {
     // Placeholder text until the i18n keys exist.
-    UITheme::drawCenteredWrappedText(renderer, Rect{0, bodyY, sw, sh - bodyY}, UI_12_FONT_ID,
+    UITheme::drawCenteredWrappedText(renderer, Rect{0, bodyTop(), sw, sh - bodyTop()}, UI_12_FONT_ID,
                                      "Copy the bunny art to /.crosspoint/bunny/ on the SD card.", 4);
     renderer.displayBuffer();
     return;
   }
 
-  drawStats(bodyY);
-
-  const int roomTop = roomY();
-  room_.draw(renderer, (sw - room_.width()) / 2, roomTop);
-  // The mask cuts the rabbit out of the room lines behind it, then the art goes on top.
-  const int rx = (sw - rabbit_.width()) / 2;
-  const int ry = roomTop + 185 - rabbit_.height() / 2;
-  rabbitMask_.draw(renderer, rx, ry, false);
-  rabbit_.draw(renderer, rx, ry);
-
-  const int barY = actionBarY();
-  drawActionBar(barY);
-
-  char day[16];
-  snprintf(day, sizeof(day), "DAY %u", static_cast<unsigned>(pet_.day));
-  renderer.drawText(UI_10_FONT_ID, (sw - renderer.getTextWidth(UI_10_FONT_ID, day)) / 2, barY + 150, day);
-
+  switch (screen_) {
+    case Screen::Home:
+      renderHome();
+      break;
+    case Screen::Egg:
+    case Screen::Hatched:
+      renderEgg();
+      break;
+    case Screen::Choose:
+      renderChoose();
+      break;
+    case Screen::Evolved:
+      renderEvolved();
+      break;
+  }
   renderer.displayBuffer();
 }

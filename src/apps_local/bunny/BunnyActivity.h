@@ -27,29 +27,52 @@ class BunnyActivity final : public Activity {
   void render(RenderLock&&) override;
 
  private:
+  enum class Screen : uint8_t {
+    Home,
+    Egg,      // tap it three times
+    Hatched,  // the open egg, for a moment
+    Choose,   // which path the rabbit takes into youth
+    Evolved,  // the new stage, for a moment
+  };
+
   // Brings the pet up to `now`. `offline` marks the gap since the app was last
   // open, as opposed to minutes the pet was being watched.
   void advance(bool offline);
   void persist();
   void catchUp(bool offline);
 
-  // Loads the rabbit art for the pet's current stage, mood and pose.
+  // Each screen holds only the art it shows; switching screens swaps it.
   bool loadRabbit();
+  bool loadHomeArt();
+  bool loadEggArt();
+  void showHome();
 
   // Screen rows shared by render() and the tap handler, so a cell is where it is drawn.
+  int bodyTop() const;
   int roomY() const;
   int actionBarY() const;
 
-  // One of the three cells was tapped: apply the care and show its pose for a moment.
   void care(int cell);
+  void tapEgg();
+  void chooseTapped(int y);
+  // Settles what is due after growth: a personality question, or growing up.
+  void checkLifecycle();
+  void grow();
 
+  void renderHome();
+  void renderEgg();
+  void renderChoose();
+  void renderEvolved();
   void drawStats(int y) const;
   void drawActionBar(int y) const;
+  void drawRoomAndRabbit(int roomTop) const;
 
   PetCoreState pet_;
   PetStore store_;
-  BunnyArt room_, rabbit_, rabbitMask_, feedIcon_, petIcon_, playIcon_, loveIcon_;
+  BunnyArt room_, nest_, rabbit_, rabbitMask_, feedIcon_, petIcon_, playIcon_, loveIcon_;
   bool artOk_ = false;
+  Screen screen_ = Screen::Home;
   PetPose pose_ = PetPose::Idle;
-  unsigned long poseUntilMs_ = 0;
+  uint8_t eggTaps_ = 0;
+  unsigned long untilMs_ = 0;  // when the timed pose or screen ends
 };

@@ -14,6 +14,7 @@
 #include "../../src/apps_local/ClockFloor.h"
 #include "../../src/apps_local/bunny/PetArt.h"
 #include "../../src/apps_local/bunny/PetCore.h"
+#include "../../src/apps_local/bunny/PetLifecycle.h"
 #include "../../src/apps_local/bunny/PetSave.h"
 #include "../../src/apps_local/bunny/PetTime.h"
 
@@ -356,9 +357,89 @@ void testGrowthLimit() {
   check(pet_core_growth_limit(s, profile()) == 280, "an adult has no further limit");
 }
 
+void testEggHatches() {
+  PetCoreState egg = petNewEgg();
+  check(egg.stage == PetLifeStage::Egg, "a new pet is an egg");
+
+  PetEnvironmentSnapshot env = {};
+  env.rtc_valid = true;
+  env.rtc_epoch_seconds = 1'800'000'000;
+  pet_core_apply_environment(egg, env, profile());
+  petHatch(egg);
+  check(egg.stage == PetLifeStage::Hatchling && egg.growth == 10 && egg.bond == 18,
+        "it hatches into a fresh hatchling");
+  check(egg.last_rtc_epoch_seconds == env.rtc_epoch_seconds && egg.current_day_key == env.rtc_epoch_seconds / 86400,
+        "keeping the clock stamps");
+  env.rtc_epoch_seconds += 600;
+  pet_core_apply_environment(egg, env, profile());
+  check(egg.age_minutes == 10, "so the next catch-up measures from the hatch, not from zero");
+}
+
+void testEggArtExists() {
+  int missing = 0;
+  for (uint8_t taps = 0; taps < 3; ++taps) {
+    for (const bool opened : {false, true}) {
+      for (const bool mask : {false, true}) {
+        char name[40];
+        petEggName(taps, opened, mask, name);
+        if (!artExists(name)) {
+          ++missing;
+          std::printf("  no art for %s\n", name);
+        }
+      }
+      if (!artExists(petEggNestName(taps, opened))) {
+        ++missing;
+        std::printf("  no nest art for %u/%d\n", taps, opened);
+      }
+    }
+  }
+  check(missing == 0, "every egg frame and nest exists");
+}
+
+void testLifecycleStep() {
+  PetCoreState s = {};
+  check(petLifecycleStep(s, profile()) == PetStep::None, "a hatchling below its limit has nothing due");
+
+  s.growth = profile().hatchling_growth_limit;
+  check(petLifecycleStep(s, profile()) == PetStep::Evolve && s.evolution_ready, "at its limit, it grows up");
+  s.needs.joy = 10;
+  check(petLifecycleStep(s, profile()) == PetStep::None && !s.evolution_ready, "unless a need is neglected");
+
+  PetCoreState child = {};
+  child.stage = PetLifeStage::Child;
+  child.growth = profile().child_growth_limit;
+  child.foodie_score = 12;
+  check(petLifecycleStep(child, profile()) == PetStep::Evolve && child.branch == PetPersonalityBranch::Foodie,
+        "a child with a clear favourite takes it and evolves");
+
+  PetCoreState tie = {};
+  tie.stage = PetLifeStage::Child;
+  tie.growth = profile().child_growth_limit;
+  tie.foodie_score = 5;
+  tie.active_score = 4;
+  check(petLifecycleStep(tie, profile()) == PetStep::ChoosePersonality && tie.branch == PetPersonalityBranch::Undecided,
+        "a near-tie asks the owner");
+  pet_core_choose_personality(tie, PetPersonalityBranch::Active);
+  check(petLifecycleStep(tie, profile()) == PetStep::Evolve, "and once they choose, it evolves");
+
+  PetCoreState young = {};
+  young.stage = PetLifeStage::Child;
+  young.growth = profile().child_growth_limit - 1;
+  young.foodie_score = 12;
+  check(petLifecycleStep(young, profile()) == PetStep::None && young.branch == PetPersonalityBranch::Undecided,
+        "no personality is decided before the growth limit");
+
+  PetCoreState adult = {};
+  adult.stage = PetLifeStage::Adult;
+  check(petLifecycleStep(adult, profile()) == PetStep::None, "an adult has nothing more to become");
+}
+
 }  // namespace
 
 int main() {
+  testEggHatches();
+  testEggArtExists();
+  testLifecycleStep();
   testEveryPoseHasArt();
   testArtNames();
   testIdleFrameFollowsMood();

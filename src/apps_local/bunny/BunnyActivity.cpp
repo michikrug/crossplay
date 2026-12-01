@@ -152,6 +152,10 @@ void BunnyActivity::say(const PetDialogueContext context) {
 
 void BunnyActivity::onEnter() {
   Activity::onEnter();
+  // The render task draws this activity's art and pet state on its own thread, and
+  // starts as soon as requestUpdate() runs below. Everything that changes them,
+  // here and in loop(), happens under the same lock render() holds.
+  RenderLock lock;
   store_.loadSettings(settings_);
   sound_.begin();
   sound_.setEnabled(settings_.sound);
@@ -347,10 +351,23 @@ void BunnyActivity::checkLifecycle() {
 }
 
 void BunnyActivity::loop() {
+  sound_.update();
+
+  // An app never names where Back goes; the shelf puts it back in whichever
+  // folder opened it. See docs/shelf.md. The global back-swipe gesture arrives
+  // as Button::Back too. Before the lock: leaving takes the lock itself.
+  if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+    shelf::leave(renderer, mappedInput);
+    return;
+  }
+
+  // A repaint in flight holds the lock for the time it takes to draw; skip this tick
+  // rather than stall input. The tap is read only after the lock, so it is not lost.
+  RenderLock lock(RenderLock::Mode::Try);
+  if (!lock.ownsLock()) return;
   int tapX = 0;
   int tapY = 0;
   const bool tapped = mappedInput.wasScreenTapped(tapX, tapY);
-  sound_.update();
 
   switch (screen_) {
     case Screen::Egg:
@@ -413,13 +430,6 @@ void BunnyActivity::loop() {
         }
       }
       break;
-  }
-
-  // An app never names where Back goes; the shelf puts it back in whichever
-  // folder opened it. See docs/shelf.md. The global back-swipe gesture arrives
-  // as Button::Back too.
-  if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
-    shelf::leave(renderer, mappedInput);
   }
 }
 
@@ -649,7 +659,7 @@ void BunnyActivity::renderSleep() {
   renderer.drawCenteredText(UI_10_FONT_ID, y + 92, "RESTORES 6% ENERGY PER MINUTE");
 }
 
-void BunnyActivity::render(RenderLock&&) {
+void BunnyActivity::render(RenderLock&& lock) {
   const auto& metrics = UITheme::getInstance().getMetrics();
   const int sw = renderer.getScreenWidth();
   const int sh = renderer.getScreenHeight();
@@ -664,6 +674,8 @@ void BunnyActivity::render(RenderLock&&) {
     // Placeholder text until the i18n keys exist.
     UITheme::drawCenteredWrappedText(renderer, Rect{0, bodyTop(), sw, sh - bodyTop()}, UI_12_FONT_ID,
                                      "Copy the bunny art to /.crosspoint/bunny/ on the SD card.", 4);
+    // Drawing is done; the panel refresh takes ~700ms and touches no Bunny state.
+    lock.unlock();
     renderer.displayBuffer();
     return;
   }
@@ -686,5 +698,6 @@ void BunnyActivity::render(RenderLock&&) {
       renderSleep();
       break;
   }
+  lock.unlock();  // as above
   renderer.displayBuffer();
 }

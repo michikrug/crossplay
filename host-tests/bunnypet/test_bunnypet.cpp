@@ -1142,9 +1142,109 @@ void testToneVariant() {
   check(g_log.back() == "on 1000@0", "variant 0 is as written");
 }
 
+void testEggTaps() {
+  PetCoreState egg = petNewEgg();
+  check(petEggTaps(egg) == 0, "a new egg has had no taps");
+  petSetEggTaps(egg, 1);
+  check(petEggTaps(egg) == 1 && egg.stage == PetLifeStage::Egg, "one tap");
+  petSetEggTaps(egg, 2);
+  PetSaveRecord rec = pet_save_make_record(egg, 1, 1'800'000'000);
+  check(pet_save_validate(rec) && petEggTaps(rec.state) == 2, "taps survive being saved and loaded");
+  pet_core_sanitize(egg, profile());
+  check(petEggTaps(egg) == 2, "and a sanitize pass");
+  petSetEggTaps(egg, 9);
+  check(petEggTaps(egg) == 2, "the count stops at two: the third tap hatches it");
+  PetCoreState old = petNewEgg();
+  old.growth = 10;
+  check(petEggTaps(old) == 0, "an egg saved before this, with growth 10, has no taps");
+
+  PetEnvironmentSnapshot env = {};
+  env.rtc_valid = true;
+  env.rtc_epoch_seconds = 1'800'000'000;
+  petSetEggTaps(egg, 2);
+  pet_core_apply_environment(egg, env, profile());
+  env.rtc_epoch_seconds += 7200;
+  pet_core_apply_environment(egg, env, profile());
+  check(petEggTaps(egg) == 2 && egg.age_minutes == 0, "time passing neither ages the egg nor loses its taps");
+
+  petHatch(egg);
+  check(egg.growth == 10 && egg.stage == PetLifeStage::Hatchling && petEggTaps(egg) == 0,
+        "hatching replaces the tap count with real growth");
+}
+
+void testStreakMilestone() {
+  check(petStreakMilestone(3) == 3 && petStreakMilestone(7) == 7 && petStreakMilestone(30) == 30 &&
+            petStreakMilestone(100) == 100,
+        "3, 7, 30 and 100 days are milestones");
+  check(petStreakMilestone(0) == 0 && petStreakMilestone(2) == 0 && petStreakMilestone(8) == 0 &&
+            petStreakMilestone(99) == 0,
+        "no others");
+
+  PetCoreState s = {};
+  for (uint32_t day = 0; day < 3; ++day) {
+    const uint16_t streak = s.care_streak;
+    const uint16_t best = s.best_care_streak;
+    pet_core_apply_action_for_day(s, PetCoreAction::Pet, profile(), kDay + day);
+    const uint16_t m = petCareMilestone(streak, best, s);
+    check(m == (day == 2 ? 3 : 0), day == 2 ? "the third day in a row is celebrated" : "days one and two are not");
+  }
+  const uint16_t streak = s.care_streak;
+  const uint16_t best = s.best_care_streak;
+  pet_core_apply_action_for_day(s, PetCoreAction::Feed, profile(), kDay + 2);
+  check(petCareMilestone(streak, best, s) == 0, "a second care on the same day does not repeat it");
+
+  // Break the streak and rebuild it to three: the record was already set, so no replay.
+  pet_core_apply_action_for_day(s, PetCoreAction::Pet, profile(), kDay + 10);
+  check(s.care_streak == 1 && s.best_care_streak == 3, "a missed day restarts the streak");
+  uint16_t replayed = 0;
+  for (uint32_t d = 11; d < 13; ++d) {
+    const uint16_t st = s.care_streak;
+    const uint16_t bs = s.best_care_streak;
+    pet_core_apply_action_for_day(s, PetCoreAction::Pet, profile(), kDay + d);
+    replayed += petCareMilestone(st, bs, s);
+  }
+  check(s.care_streak == 3 && replayed == 0, "rebuilding to three days does not replay the milestone");
+  for (uint32_t d = 13; d < 17; ++d) {
+    const uint16_t st = s.care_streak;
+    const uint16_t bs = s.best_care_streak;
+    pet_core_apply_action_for_day(s, PetCoreAction::Pet, profile(), kDay + d);
+    replayed += petCareMilestone(st, bs, s);
+  }
+  check(s.care_streak == 7 && replayed == 7, "but a new best of seven is celebrated");
+}
+
+void testEvolutionText() {
+  PetCoreState c = {};
+  c.stage = PetLifeStage::Child;
+  PetCoreState y = {};
+  y.stage = PetLifeStage::Youth;
+  y.branch = PetPersonalityBranch::Affectionate;
+  PetCoreState a = {};
+  a.stage = PetLifeStage::Adult;
+  a.branch = PetPersonalityBranch::Foodie;
+  check(std::strcmp(petEvolutionTitle(c, 2), "LOOK! I GREW!") == 0, "the child reveal");
+  check(std::strcmp(petEvolutionTitle(y, 2), "I FOUND MY PATH!") == 0, "the youth reveal");
+  check(std::strcmp(petEvolutionTitle(a, 2), "I'M ALL GROWN UP!") == 0, "the adult reveal");
+  check(std::strcmp(petEvolutionCaption(y, 2), "MY HEART PATH BEGINS!") == 0, "a heart youth");
+  check(std::strcmp(petEvolutionCaption(a, 2), "THE FOODIE IN ME GREW STRONG!") == 0, "a foodie adult");
+  check(std::strcmp(petEvolutionCaption(c, 2), "WELCOME TO THE CHILD STAGE!") == 0, "the child stage");
+  bool fits = true;
+  for (const PetCoreState* p : {&c, &y, &a}) {
+    for (int f = 0; f < 3; ++f) {
+      fits = fits && std::strlen(petEvolutionTitle(*p, f)) <= 30 && std::strlen(petEvolutionCaption(*p, f)) <= 32;
+    }
+  }
+  check(fits, "every line of the scene fits the screen");
+  check(std::strcmp(petEvolutionTitle(c, 0), petEvolutionTitle(c, 1)) != 0,
+        "and the three frames say different things");
+}
+
 }  // namespace
 
 int main() {
+  testEggTaps();
+  testStreakMilestone();
+  testEvolutionText();
   testSoundCues();
   testSoundVariantAndAlerts();
   testToneVariant();

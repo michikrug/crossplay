@@ -44,6 +44,53 @@ inline const char* petStageLabel(const PetCoreState& pet) {
   }
 }
 
+// The three-frame growing-up scene: frame 0 the old form, 1 the new form as a silhouette,
+// 2 revealed. `after` is the pet once it has grown, so its stage says which scene.
+inline const char* petEvolutionTitle(const PetCoreState& after, const int frame) {
+  const bool adult = after.stage == PetLifeStage::Adult;
+  const bool youth = after.stage == PetLifeStage::Youth;
+  if (frame <= 0)
+    return adult ? "OUR JOURNEY SHAPED ME..." : youth ? "MY PERSONALITY IS BLOOMING..." : "SOMETHING IS HAPPENING...";
+  if (frame == 1) return adult ? "GROWING INTO MYSELF..." : youth ? "FINDING MY PATH..." : "GROWING...";
+  return adult ? "I'M ALL GROWN UP!" : youth ? "I FOUND MY PATH!" : "LOOK! I GREW!";
+}
+
+inline const char* petEvolutionCaption(const PetCoreState& after, const int frame) {
+  const bool adult = after.stage == PetLifeStage::Adult;
+  const bool youth = after.stage == PetLifeStage::Youth;
+  if (frame <= 0)
+    return adult   ? "EVERY MOMENT HELPED ME GROW."
+           : youth ? "ALL OUR DAYS SHAPED WHO I AM."
+                   : "A WARM LIGHT SURROUNDS ME.";
+  if (frame == 1)
+    return adult ? "ONE LAST BRIGHT MOMENT..." : youth ? "ONE MORE MOMENT..." : "MY EARS ARE GETTING LONGER!";
+  if (adult) {
+    switch (after.branch) {
+      case PetPersonalityBranch::Foodie:
+        return "THE FOODIE IN ME GREW STRONG!";
+      case PetPersonalityBranch::Affectionate:
+        return "MY HEART GREW WITH OUR BOND!";
+      case PetPersonalityBranch::Active:
+        return "I'M READY FOR BIG ADVENTURES!";
+      default:
+        return "OUR ADULT JOURNEY BEGINS!";
+    }
+  }
+  if (youth) {
+    switch (after.branch) {
+      case PetPersonalityBranch::Foodie:
+        return "MY FOODIE PATH BEGINS!";
+      case PetPersonalityBranch::Affectionate:
+        return "MY HEART PATH BEGINS!";
+      case PetPersonalityBranch::Active:
+        return "MY ACTIVE PATH BEGINS!";
+      default:
+        return "MY YOUTH PATH BEGINS!";
+    }
+  }
+  return "WELCOME TO THE CHILD STAGE!";
+}
+
 struct PetDailyGreeting {
   bool visible = false;
   uint32_t absence_days = 0;

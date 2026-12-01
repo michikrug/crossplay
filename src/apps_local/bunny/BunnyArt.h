@@ -18,7 +18,8 @@ class BunnyArt {
   // Paints only the set bits, so unset pixels stay transparent. `black` false
   // paints them white: that is how a *_mask asset cuts a rabbit out of the room.
   // `mirror` flips it left to right, for a rabbit walking the other way.
-  void draw(const GfxRenderer& renderer, int x, int y, bool black = true, bool mirror = false) const;
+  // `scale` 2 doubles every pixel, for the full-page scenes; the renderer clips what leaves the screen.
+  void draw(const GfxRenderer& renderer, int x, int y, bool black = true, bool mirror = false, int scale = 1) const;
 
  private:
   uint16_t w_ = 0;

@@ -30,7 +30,11 @@ constexpr int kSegmentHeight = 6;
 // How long the feeding, petting or playing pose shows before the rabbit idles again.
 constexpr unsigned long kPoseMs = 1500;
 constexpr unsigned long kHatchedMs = 2400;
-constexpr unsigned long kEvolvedMs = 2600;
+// Bunny's three evolution frames: the old form, the new one as a silhouette, then revealed.
+constexpr unsigned long kEvolveFrameMs[3] = {1300, 1400, 2600};
+constexpr unsigned long kProudMs = 1500;
+constexpr unsigned long kJumpMs = 1900;
+constexpr unsigned long kMinuteMs = 60000;
 constexpr uint8_t kHatchTaps = 3;
 // How long an idle action's frame shows before the rabbit settles again.
 constexpr unsigned long kIdleMs = 1800;
@@ -135,6 +139,7 @@ void BunnyActivity::showHome() {
   talkActive_ = false;
   outing_ = {};
   nextOutingCheckMs_ = millis() + kOutingCheckMs;
+  nextMinuteMs_ = millis() + kMinuteMs;
   nextIdleMs_ = millis() + pet_idle_next_delay_ms(esp_random());
   artOk_ = loadHomeArt();
   sayHome();
@@ -188,6 +193,7 @@ void BunnyActivity::onEnter() {
   // Loaded here and dropped in onExit(): render() runs per refresh and must not touch the SD card.
   if (pet_.stage == PetLifeStage::Egg) {
     screen_ = Screen::Egg;
+    eggTaps_ = petEggTaps(pet_);
     artOk_ = loadEggArt();
     requestUpdate();
     return;
@@ -360,7 +366,10 @@ void BunnyActivity::care(const int cell) {
                                                      PetDialogueContext::Play};
   // Time first, so the action lands on a pet that is current rather than on stale needs.
   advance(false);
+  const uint16_t streakBefore = pet_.care_streak;
+  const uint16_t bestBefore = pet_.best_care_streak;
   pet_core_apply_action(pet_, kActions[cell], pet_core_production_profile());
+  if (const uint16_t days = petCareMilestone(streakBefore, bestBefore, pet_)) pendingMilestone_ = days;
   persist();
   pose_ = kPoses[cell];
   idleActive_ = false;
@@ -425,6 +434,10 @@ void BunnyActivity::tapEgg() {
     screen_ = Screen::Hatched;
     untilMs_ = millis() + kHatchedMs;
     sound_.play(BunnySoundId::Hatch);
+  } else {
+    // Each tap is kept, so leaving mid-hatch does not undo it.
+    petSetEggTaps(pet_, eggTaps_);
+    persist();
   }
   artOk_ = loadEggArt();
   requestUpdate();
@@ -440,13 +453,55 @@ void BunnyActivity::chooseTapped(const int y) {
 }
 
 void BunnyActivity::grow() {
+  oldPet_ = pet_;
   pet_core_evolve(pet_, pet_core_production_profile());
   pet_.activity = PetActivity::Idle;
   persist();
   screen_ = Screen::Evolved;
   pose_ = PetPose::Idle;
-  untilMs_ = millis() + kEvolvedMs;
-  artOk_ = loadHomeArt();
+  evolutionFrame_ = 0;
+  untilMs_ = millis() + kEvolveFrameMs[0];
+  artOk_ = loadSpriteFor(oldPet_, PetPose::Idle);
+  requestUpdate();
+}
+
+bool BunnyActivity::loadSpriteFor(const PetCoreState& who, const PetPose pose) {
+  char name[40];
+  petArtName(who, pose, PetIdleFrame::Normal, false, name);
+  if (!rabbit_.load(name)) return false;
+  petArtName(who, pose, PetIdleFrame::Normal, true, name);
+  return rabbitMask_.load(name);
+}
+
+void BunnyActivity::drawSprite2x(const int cx, const int cy, const bool silhouette) const {
+  const int x = cx - rabbit_.width();
+  const int y = cy - rabbit_.height();
+  // The mask is the whole figure, so drawn black it is a silhouette; drawn white it cuts the art out of the page.
+  rabbitMask_.draw(renderer, x, y, silhouette, false, 2);
+  if (!silhouette) rabbit_.draw(renderer, x, y, true, false, 2);
+}
+
+void BunnyActivity::startCelebration() {
+  celebrationDays_ = pendingMilestone_;
+  pendingMilestone_ = 0;
+  celebrationFrame_ = 0;
+  screen_ = Screen::Celebrate;
+  artOk_ = loadSpriteFor(pet_, PetPose::Pet) && loveIcon_.load("love_icon");
+  untilMs_ = millis() + kProudMs;
+  requestUpdate();
+}
+
+void BunnyActivity::minuteTick() {
+  nextMinuteMs_ = millis() + kMinuteMs;
+  const PetNeeds before = pet_.needs;
+  const bool urgentBefore = petMustRest(pet_) || petIsLowOnEnergy(pet_);
+  const PetIdleFrame frame = petIdleFrameFor(pet_);
+  advance(false);
+  // Nothing moved (an unset clock, say): no reason to repaint.
+  if (memcmp(&before, &pet_.needs, sizeof(before)) == 0) return;
+  sound_.play(petEmptyEnergyOnce(pet_, alerts_));
+  if (urgentBefore != (petMustRest(pet_) || petIsLowOnEnergy(pet_))) sayHome();
+  if (petIdleFrameFor(pet_) != frame) loadRabbit();
   requestUpdate();
 }
 
@@ -496,7 +551,34 @@ void BunnyActivity::loop() {
       if (tapped) chooseTapped(tapY);
       break;
     case Screen::Evolved:
-      if (tapped || due(untilMs_)) showHome();
+      if (!artOk_) {
+        if (tapped || due(untilMs_)) showHome();
+      } else if (due(untilMs_)) {
+        if (evolutionFrame_ < 2) {
+          ++evolutionFrame_;
+          // From the silhouette on, the scene is about the new form.
+          if (evolutionFrame_ == 1) artOk_ = loadSpriteFor(pet_, PetPose::Idle);
+          untilMs_ = millis() + kEvolveFrameMs[evolutionFrame_];
+          requestUpdate();
+        } else {
+          showHome();
+        }
+      } else if (tapped && evolutionFrame_ == 2) {
+        showHome();
+      }
+      break;
+    case Screen::Celebrate:
+      if (!artOk_ || due(untilMs_)) {
+        if (artOk_ && celebrationFrame_ == 0) {
+          celebrationFrame_ = 1;
+          artOk_ = loadSpriteFor(pet_, PetPose::Play);
+          untilMs_ = millis() + kJumpMs;
+          requestUpdate();
+        } else {
+          showHome();
+          checkLifecycle();
+        }
+      }
       break;
     case Screen::Outing:
       if (!artOk_) break;
@@ -544,13 +626,18 @@ void BunnyActivity::loop() {
         // Playing may have used the last of its energy: it sighs once, after the cue for the play itself.
         sound_.play(petEmptyEnergyOnce(pet_, alerts_));
         if (loadRabbit()) requestUpdate();
-        // Care just paid out growth: this is when a stage can become due.
-        checkLifecycle();
+        // Care just paid out growth: a streak milestone is shown first, and a stage can become due after.
+        if (pendingMilestone_ != 0) {
+          startCelebration();
+        } else {
+          checkLifecycle();
+        }
       } else if (pose_ == PetPose::Idle && !tapped) {
         if (due(nextOutingCheckMs_)) {
           nextOutingCheckMs_ = millis() + kOutingCheckMs;
           if (reconcileOuting(false)) break;
         }
+        if (due(nextMinuteMs_) && !talkActive_ && !idleActive_) minuteTick();
         if (talkActive_) {
           if (due(talkUntilMs_)) {
             talkActive_ = false;
@@ -770,6 +857,8 @@ void BunnyActivity::renderEgg() {
   renderer.drawRect(43, boxY + 3, sw - 86, 94);
   renderer.drawCenteredText(UI_12_FONT_ID, boxY + 24, status);
   renderer.drawCenteredText(UI_10_FONT_ID, boxY + 62, hint);
+  renderer.drawCenteredText(UI_10_FONT_ID, boxY + 130,
+                            opened ? "HATCHLING  GROWTH 10  LOVE 18" : "BE GENTLE. A FRIEND IS GROWING.");
 }
 
 void BunnyActivity::renderChoose() {
@@ -790,12 +879,52 @@ void BunnyActivity::renderChoose() {
 }
 
 void BunnyActivity::renderEvolved() {
-  const char* label = petStageLabel(pet_);
+  const int f = evolutionFrame_;
+  renderer.drawCenteredText(f == 0 ? UI_10_FONT_ID : UI_12_FONT_ID, 110, petEvolutionTitle(pet_, f));
+
+  bunnyscene::sparkle(renderer, 72, 215, 14);
+  bunnyscene::sparkle(renderer, 401, 248, 10);
+  bunnyscene::sparkle(renderer, 91, 552, 9);
+  bunnyscene::sparkle(renderer, 389, 581, 15);
+  bunnyscene::sparkle(renderer, 405, 151, 6);
+
+  if (f == 1) {
+    drawSprite2x(240, 398, true);
+    // Rays around the silhouette.
+    renderer.drawLine(25, 398, 92, 398);
+    renderer.drawLine(388, 398, 455, 398);
+    renderer.drawLine(73, 288, 121, 318);
+    renderer.drawLine(359, 318, 407, 288);
+    renderer.drawLine(70, 518, 123, 481);
+    renderer.drawLine(357, 481, 410, 518);
+  } else {
+    drawSprite2x(240, 398, false);
+  }
+  renderer.drawCenteredText(UI_10_FONT_ID, 650, petEvolutionCaption(pet_, f));
+}
+
+void BunnyActivity::renderCelebrate() {
+  const int sw = renderer.getScreenWidth();
   const int top = bodyTop();
-  renderer.drawCenteredText(UI_12_FONT_ID, top + 8, "LOOK HOW I GREW!");
-  drawRoomAndRabbit(top + 60);
-  renderer.drawCenteredText(UI_12_FONT_ID, top + 60 + room_.height() + 24, label);
-  renderer.drawCenteredText(UI_10_FONT_ID, top + 60 + room_.height() + 64, "TAP TO CONTINUE");
+  renderer.drawCenteredText(UI_10_FONT_ID, top, "A LITTLE CELEBRATION");
+  char days[8];
+  snprintf(days, sizeof(days), "%u", static_cast<unsigned>(celebrationDays_));
+  renderer.drawCenteredText(NOTOSANS_18_FONT_ID, top + 30, days);
+  renderer.drawCenteredText(UI_12_FONT_ID, top + 82, "DAYS TOGETHER");
+
+  drawSprite2x(240, celebrationFrame_ == 0 ? 435 : 430, false);
+
+  const int hearts[4][2] = {{78, 332}, {402, 318}, {111, 513}, {382, 525}};
+  for (const auto& h : hearts) loveIcon_.draw(renderer, h[0] - loveIcon_.width() / 2, h[1] - loveIcon_.height() / 2);
+  bunnyscene::sparkle(renderer, 66, 232, 9);
+  bunnyscene::sparkle(renderer, 415, 244, 12);
+  bunnyscene::sparkle(renderer, 68, 586, 7);
+  bunnyscene::sparkle(renderer, 414, 590, 9);
+
+  renderer.fillRect(30, 674, sw - 60, 68);
+  const char* message = celebrationFrame_ == 0 ? "LOOK HOW FAR WE'VE COME!" : "THANK YOU FOR CARING FOR ME!";
+  renderer.drawCenteredText(UI_12_FONT_ID, 674 + (68 - renderer.getLineHeight(UI_12_FONT_ID)) / 2, message, false);
+  renderer.drawCenteredText(UI_10_FONT_ID, 754, "EVERY DAY TOGETHER MATTERS.");
 }
 
 void BunnyActivity::drawOutingCharacter(const int centerX, const bool bag, const bool souvenir,
@@ -928,6 +1057,9 @@ void BunnyActivity::render(RenderLock&& lock) {
       break;
     case Screen::Outing:
       renderOuting();
+      break;
+    case Screen::Celebrate:
+      renderCelebrate();
       break;
   }
   lock.unlock();  // as above

@@ -10,8 +10,18 @@
 inline PetCoreState petNewEgg() {
   PetCoreState egg = {};
   egg.stage = PetLifeStage::Egg;
+  egg.growth = 0;  // taps so far, see petEggTaps()
   return egg;
 }
+
+// The taps an egg has had (0 to 2) are kept in its growth field: an egg has no growth, and
+// hatching replaces the whole state, so the count needs no extra storage and no new save
+// format. Anything else in that field (an egg saved before this) reads as no taps.
+inline uint8_t petEggTaps(const PetCoreState& pet) {
+  return pet.stage == PetLifeStage::Egg && pet.growth <= 2 ? static_cast<uint8_t>(pet.growth) : 0;
+}
+
+inline void petSetEggTaps(PetCoreState& pet, const uint8_t taps) { pet.growth = taps > 2 ? 2 : taps; }
 
 // Egg -> a fresh hatchling (growth 10, love 18, as in Bunny). The clock stamps
 // carry over: the next catch-up must measure from now, not from the factory zero.
@@ -50,6 +60,21 @@ inline PetStep petLifecycleStep(PetCoreState& pet, const PetCoreProfile& profile
 inline void petTuckIn(PetCoreState& pet) {
   if (pet.stage == PetLifeStage::Egg) return;
   pet.activity = PetActivity::Sleeping;
+}
+
+// The care streaks worth a celebration.
+inline uint16_t petStreakMilestone(const uint16_t streak) {
+  return streak == 3U || streak == 7U || streak == 30U || streak == 100U ? streak : 0U;
+}
+
+// Days to celebrate after a feeding, petting or play, or 0. Only the first care of a day
+// can advance the streak, and only a new lifetime best counts, so rebuilding a broken
+// streak does not replay a milestone already earned. Pass the streak and best from
+// before the action.
+inline uint16_t petCareMilestone(const uint16_t streakBefore, const uint16_t bestBefore, const PetCoreState& after) {
+  const bool dayStarted = after.care_streak != streakBefore;
+  const bool newBest = after.care_streak > bestBefore;
+  return dayStarted && newBest ? petStreakMilestone(after.care_streak) : 0U;
 }
 
 // Awake with nothing left: care is refused until it has slept.

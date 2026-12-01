@@ -34,12 +34,13 @@ class BunnyActivity final : public Activity {
  private:
   enum class Screen : uint8_t {
     Home,
-    Egg,      // tap it three times
-    Hatched,  // the open egg, for a moment
-    Choose,   // which path the rabbit takes into youth
-    Evolved,  // the new stage, for a moment
-    Sleep,    // resting; energy comes back by the minute
-    Outing,   // out for a walk, or just back from one
+    Egg,        // tap it three times
+    Hatched,    // the open egg, for a moment
+    Choose,     // which path the rabbit takes into youth
+    Evolved,    // the new stage, for a moment
+    Sleep,      // resting; energy comes back by the minute
+    Outing,     // out for a walk, or just back from one
+    Celebrate,  // a care-streak milestone
   };
 
   // Brings the pet up to `now`. `offline` marks the gap since the app was last
@@ -78,6 +79,14 @@ class BunnyActivity final : public Activity {
   void renderOuting();
   void care(int cell);
   void talk();
+  // Needs drift while the app is open, once a minute, as they do in Bunny.
+  void minuteTick();
+  void startCelebration();
+  // The pet's art for a pose, for the scenes that show a form other than the one on the home screen.
+  bool loadSpriteFor(const PetCoreState& who, PetPose pose);
+  // The loaded sprite at twice its size, centred on (cx, cy); `silhouette` fills it solid black.
+  void drawSprite2x(int cx, int cy, bool silhouette) const;
+  void renderCelebrate();
   // Zero energy: feeding, talking and playing are refused with a line and a sigh.
   void tooTired();
   int rabbitX() const;
@@ -112,6 +121,12 @@ class BunnyActivity final : public Activity {
   const char* message_ = nullptr;
   const char* greeting_ = nullptr;  // shown once, on the first look of a new day
   bool sleepFrame_ = false;
+  PetCoreState oldPet_;  // the form before growing up, for the first evolution frame
+  uint8_t evolutionFrame_ = 0;
+  uint16_t pendingMilestone_ = 0;  // earned by the last care; shown once its pose ends
+  uint16_t celebrationDays_ = 0;
+  uint8_t celebrationFrame_ = 0;
+  unsigned long nextMinuteMs_ = 0;
   PetOutingPlan plan_;
   PetOutingSession outing_;
   unsigned long nextOutingCheckMs_ = 0;

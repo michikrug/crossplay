@@ -47,13 +47,19 @@ bool BunnyArt::load(const char* name) {
   return true;
 }
 
-void BunnyArt::draw(const GfxRenderer& renderer, const int x, const int y, const bool black, const bool mirror) const {
+void BunnyArt::draw(const GfxRenderer& renderer, const int x, const int y, const bool black, const bool mirror,
+                    const int scale) const {
   if (!bits_) return;
   const int stride = (w_ + 7) / 8;
   for (int row = 0; row < h_; ++row) {
     const uint8_t* line = bits_.get() + static_cast<size_t>(row) * stride;
     for (int col = 0; col < w_; ++col) {
-      if (line[col >> 3] & (0x80 >> (col & 7))) renderer.drawPixel(x + (mirror ? w_ - 1 - col : col), y + row, black);
+      if (!(line[col >> 3] & (0x80 >> (col & 7)))) continue;
+      const int px = x + (mirror ? w_ - 1 - col : col) * scale;
+      const int py = y + row * scale;
+      for (int dy = 0; dy < scale; ++dy) {
+        for (int dx = 0; dx < scale; ++dx) renderer.drawPixel(px + dx, py + dy, black);
+      }
     }
   }
 }

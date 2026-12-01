@@ -12,14 +12,18 @@
 #include <cstring>
 #include <set>
 #include <string>
+#include <vector>
 
 #include "../../src/apps_local/ClockFloor.h"
 #include "../../src/apps_local/bunny/PetArt.h"
 #include "../../src/apps_local/bunny/PetCore.h"
 #include "../../src/apps_local/bunny/PetDialogue.h"
+#include "../../src/apps_local/bunny/PetIdle.h"
 #include "../../src/apps_local/bunny/PetLifecycle.h"
 #include "../../src/apps_local/bunny/PetSave.h"
+#include "../../src/apps_local/bunny/PetSettings.h"
 #include "../../src/apps_local/bunny/PetTime.h"
+#include "../../src/apps_local/bunny/ToneSequencer.h"
 
 namespace {
 
@@ -293,7 +297,9 @@ void testEveryPoseHasArt() {
   const PetPersonalityBranch branches[] = {PetPersonalityBranch::Foodie, PetPersonalityBranch::Affectionate,
                                            PetPersonalityBranch::Active, PetPersonalityBranch::Undecided};
   const PetPose poses[] = {PetPose::Idle, PetPose::Feed, PetPose::Pet, PetPose::Play};
-  const PetIdleFrame frames[] = {PetIdleFrame::Normal, PetIdleFrame::Hungry, PetIdleFrame::Tired};
+  const PetIdleFrame frames[] = {PetIdleFrame::Normal, PetIdleFrame::Hungry,    PetIdleFrame::Tired,
+                                 PetIdleFrame::Blink,  PetIdleFrame::EarTwitch, PetIdleFrame::LookAround,
+                                 PetIdleFrame::Stretch};
   int missing = 0;
   int total = 0;
   for (const auto stage : stages) {
@@ -332,6 +338,16 @@ void testArtNames() {
   check(std::strcmp(name, "idle") == 0, "a hatchling idles as 'idle'");
   petArtName(s, PetPose::Idle, PetIdleFrame::Tired, true, name);
   check(std::strcmp(name, "idle_tired_mask") == 0, "tired, cut out");
+  petArtName(s, PetPose::Idle, PetIdleFrame::EarTwitch, false, name);
+  check(std::strcmp(name, "idle_ear_twitch") == 0, "a hatchling's ear twitch");
+  s.stage = PetLifeStage::Child;
+  petArtName(s, PetPose::Idle, PetIdleFrame::LookAround, false, name);
+  check(std::strcmp(name, "child_idle_look_around") == 0, "a child's look around");
+  s.stage = PetLifeStage::Youth;
+  s.branch = PetPersonalityBranch::Affectionate;
+  petArtName(s, PetPose::Idle, PetIdleFrame::Blink, false, name);
+  check(std::strcmp(name, "youth_affectionate_signature") == 0, "a youth has one signature pose for every action");
+  s.stage = PetLifeStage::Hatchling;
   s.stage = PetLifeStage::Child;
   petArtName(s, PetPose::Feed, PetIdleFrame::Normal, false, name);
   check(std::strcmp(name, "child_feed") == 0, "a child feeds as child_feed");
@@ -541,9 +557,124 @@ void testSleep() {
   check(away.needs.energy == 100 && petWakeIfRested(away), "an offline sleep is counted, and ends rested");
 }
 
+void testIdleScheduler() {
+  PetCoreState s = {};
+  // A content pet only does the four ordinary things, never the urgent ones.
+  bool onlyCommon = true;
+  for (uint32_t r = 0; r < 40; ++r) {
+    const PetIdleAction a = pet_idle_select(s, PetIdleAction::None, PetIdleAction::None, r);
+    onlyCommon = onlyCommon && a != PetIdleAction::Hungry && a != PetIdleAction::Tired && a != PetIdleAction::None;
+  }
+  check(onlyCommon, "a content pet blinks, twitches, looks around or stretches");
+
+  PetCoreState hungry = {};
+  hungry.needs.food = 10;
+  int urgent = 0;
+  for (uint32_t r = 0; r < 30; ++r) {
+    if (pet_idle_select(hungry, PetIdleAction::None, PetIdleAction::None, r) == PetIdleAction::Hungry) ++urgent;
+  }
+  check(urgent >= 15, "a hungry pet shows it most of the time");
+  check(pet_idle_select(hungry, PetIdleAction::Hungry, PetIdleAction::None, 1) != PetIdleAction::Hungry,
+        "but not twice in a row");
+
+  bool varied = true;
+  for (uint32_t r = 0; r < 40; ++r) {
+    const PetIdleAction a = pet_idle_select(s, PetIdleAction::Blink, PetIdleAction::Stretch, r);
+    varied = varied && a != PetIdleAction::Blink && a != PetIdleAction::Stretch;
+  }
+  check(varied, "the last two actions are not repeated");
+
+  uint32_t lo = 0xFFFFFFFFu;
+  uint32_t hi = 0;
+  for (uint32_t r = 0; r < 20000; r += 7) {
+    const uint32_t d = pet_idle_next_delay_ms(r);
+    lo = std::min(lo, d);
+    hi = std::max(hi, d);
+  }
+  check(lo >= 12000 && hi <= 28000, "the next action comes 12 to 28 seconds later");
+
+  size_t longest = 0;
+  const PetLifeStage stages[] = {PetLifeStage::Hatchling, PetLifeStage::Child, PetLifeStage::Youth,
+                                 PetLifeStage::Adult};
+  const PetIdleAction actions[] = {PetIdleAction::None,       PetIdleAction::Blink,   PetIdleAction::EarTwitch,
+                                   PetIdleAction::LookAround, PetIdleAction::Stretch, PetIdleAction::Hungry,
+                                   PetIdleAction::Tired};
+  for (const auto stage : stages) {
+    for (const auto action : actions) longest = std::max(longest, std::strlen(pet_idle_message(action, stage)));
+  }
+  check(longest <= 40, "every idle line fits the speech bubble");
+}
+
+std::vector<std::string> g_log;
+uint32_t g_clock = 0;
+void fakeStart(const uint32_t hz) { g_log.push_back("on " + std::to_string(hz) + "@" + std::to_string(g_clock)); }
+void fakeStop() { g_log.push_back("off@" + std::to_string(g_clock)); }
+
+void testToneSequencer() {
+  static const ToneNote notes[] = {{440, 100, 50}, {880, 100, 0}};
+  ToneSequencer seq(fakeStart, fakeStop);
+  g_log.clear();
+  g_clock = 1000;
+  seq.play(notes, 2, g_clock);
+  check(seq.playing() && g_log.size() == 1 && g_log[0] == "on 440@1000", "the first note starts at once");
+
+  g_clock = 1099;
+  seq.update(g_clock);
+  check(g_log.size() == 1, "and runs for its full 100ms");
+  g_clock = 1100;
+  seq.update(g_clock);
+  check(g_log.size() == 2 && g_log[1] == "off@1100", "then goes quiet for its gap");
+  g_clock = 1149;
+  seq.update(g_clock);
+  check(g_log.size() == 2, "without starting early");
+  g_clock = 1150;
+  seq.update(g_clock);
+  check(g_log.size() == 3 && g_log[2] == "on 880@1150", "the next note follows the gap");
+  g_clock = 1250;
+  seq.update(g_clock);
+  check(!seq.playing() && g_log.back() == "off@1250", "the last note ends it, with no gap");
+
+  g_log.clear();
+  g_clock = 5;
+  seq.play(notes, 2, g_clock);
+  seq.stop();
+  check(!seq.playing() && g_log.back() == "off@5", "stop silences a note in progress");
+  seq.stop();
+  check(g_log.size() == 2, "and stopping twice does nothing more");
+
+  // The millisecond counter wraps around about every 49 days.
+  g_log.clear();
+  g_clock = 0xFFFFFFC0u;
+  seq.play(notes, 2, g_clock);
+  g_clock = 0x30;
+  seq.update(g_clock);
+  check(g_log.size() == 2, "a note that spans the wrap still ends on time");
+}
+
+void testSettingsCodec() {
+  BunnySettings s;
+  check(!s.sound && s.animation, "sound starts off and animation on");
+  uint8_t bytes[kBunnySettingsBytes];
+  s.sound = true;
+  s.animation = false;
+  bunnySettingsEncode(s, bytes);
+  BunnySettings back;
+  check(bunnySettingsDecode(bytes, back) && back.sound && !back.animation, "settings survive a round trip");
+
+  uint8_t junk[kBunnySettingsBytes] = {'X', 'S', 1, 1};
+  BunnySettings keep;
+  check(!bunnySettingsDecode(junk, keep) && !keep.sound && keep.animation,
+        "a foreign file is refused and the defaults stay");
+  uint8_t odd[kBunnySettingsBytes] = {'B', 'S', 2, 0};
+  check(!bunnySettingsDecode(odd, keep), "so is a byte that is not a switch");
+}
+
 }  // namespace
 
 int main() {
+  testToneSequencer();
+  testSettingsCodec();
+  testIdleScheduler();
   testSleep();
   testDialogueTable();
   testDialoguePick();

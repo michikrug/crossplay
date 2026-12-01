@@ -29,6 +29,8 @@ constexpr unsigned long kPoseMs = 1500;
 constexpr unsigned long kHatchedMs = 2400;
 constexpr unsigned long kEvolvedMs = 2600;
 constexpr uint8_t kHatchTaps = 3;
+// How long an idle action's frame shows before the rabbit settles again.
+constexpr unsigned long kIdleMs = 1800;
 // Sleep refreshes once a minute, which is how fast energy comes back (6 a minute).
 constexpr unsigned long kSleepTickMs = 60000;
 
@@ -47,6 +49,26 @@ constexpr int kPathHeight = 110;
 constexpr int kPathGap = 18;
 
 bool due(const unsigned long until) { return static_cast<long>(millis() - until) >= 0; }
+
+PetIdleFrame frameFor(const PetIdleAction action) {
+  switch (action) {
+    case PetIdleAction::Blink:
+      return PetIdleFrame::Blink;
+    case PetIdleAction::EarTwitch:
+      return PetIdleFrame::EarTwitch;
+    case PetIdleAction::LookAround:
+      return PetIdleFrame::LookAround;
+    case PetIdleAction::Stretch:
+      return PetIdleFrame::Stretch;
+    case PetIdleAction::Hungry:
+      return PetIdleFrame::Hungry;
+    case PetIdleAction::Tired:
+      return PetIdleFrame::Tired;
+    case PetIdleAction::None:
+    default:
+      return PetIdleFrame::Normal;
+  }
+}
 
 // "hatchling" -> "HATCHLING", plus the personality once it has one.
 void stageLabel(const PetCoreState& pet, char (&out)[32]) {
@@ -81,7 +103,7 @@ void BunnyActivity::catchUp(const bool offline) {
 
 bool BunnyActivity::loadRabbit() {
   char name[40];
-  const PetIdleFrame frame = petIdleFrameFor(pet_);
+  const PetIdleFrame frame = idleActive_ ? idleFrame_ : petIdleFrameFor(pet_);
   petArtName(pet_, pose_, frame, false, name);
   if (!rabbit_.load(name)) return false;
   petArtName(pet_, pose_, frame, true, name);
@@ -106,6 +128,8 @@ bool BunnyActivity::loadEggArt() {
 void BunnyActivity::showHome() {
   screen_ = Screen::Home;
   pose_ = PetPose::Idle;
+  idleActive_ = false;
+  nextIdleMs_ = millis() + pet_idle_next_delay_ms(esp_random());
   artOk_ = loadHomeArt();
   sayHome();
   requestUpdate();
@@ -128,6 +152,9 @@ void BunnyActivity::say(const PetDialogueContext context) {
 
 void BunnyActivity::onEnter() {
   Activity::onEnter();
+  store_.loadSettings(settings_);
+  sound_.begin();
+  sound_.setEnabled(settings_.sound);
   if (!store_.load(pet_)) {
     pet_ = petNewEgg();
     LOG_INF("BNY", "No save: new egg");
@@ -159,6 +186,7 @@ void BunnyActivity::onEnter() {
 }
 
 void BunnyActivity::onExit() {
+  sound_.end();
   catchUp(false);
   room_ = {};
   nest_ = {};
@@ -213,8 +241,60 @@ void BunnyActivity::care(const int cell) {
   pet_core_apply_action(pet_, kActions[cell], pet_core_production_profile());
   persist();
   pose_ = kPoses[cell];
+  idleActive_ = false;
   say(kContexts[cell]);
+  if (cell == 0) {
+    sound_.play(BunnySoundId::Eat);
+  } else if (cell == 1) {
+    sound_.play(pet_.bond < 35 ? BunnySoundId::CooShy : BunnySoundId::CooWarm);
+  } else {
+    sound_.play(pet_.needs.energy < 35 ? BunnySoundId::PlayTired : BunnySoundId::Play);
+  }
   untilMs_ = millis() + kPoseMs;
+  if (loadRabbit()) requestUpdate();
+}
+
+int BunnyActivity::switchRowY() const { return actionBarY() + 150; }
+
+void BunnyActivity::toggleSwitch(const bool soundSwitch) {
+  if (soundSwitch) {
+    settings_.sound = !settings_.sound;
+    sound_.setEnabled(settings_.sound);
+    // A short coo when it comes on, so the owner knows it works.
+    if (settings_.sound) sound_.play(BunnySoundId::CooWarm);
+  } else {
+    settings_.animation = !settings_.animation;
+    if (!settings_.animation && idleActive_) {
+      idleActive_ = false;
+      loadRabbit();
+    }
+    nextIdleMs_ = millis() + pet_idle_next_delay_ms(esp_random());
+  }
+  store_.saveSettings(settings_);
+  requestUpdate();
+}
+
+void BunnyActivity::runIdleAnimation() {
+  if (idleActive_) {
+    if (!due(idleUntilMs_)) return;
+    idleActive_ = false;
+    sayHome();
+    if (loadRabbit()) requestUpdate();
+    nextIdleMs_ = millis() + pet_idle_next_delay_ms(esp_random());
+    return;
+  }
+  if (!due(nextIdleMs_)) return;
+
+  const PetIdleAction action = pet_idle_select(pet_, lastIdle_[0], lastIdle_[1], esp_random());
+  lastIdle_[1] = lastIdle_[0];
+  lastIdle_[0] = action;
+  idleFrame_ = frameFor(action);
+  idleActive_ = true;
+  idleUntilMs_ = millis() + kIdleMs;
+  LOG_DBG("BNY", "idle %s", pet_idle_action_name(action));
+  message_ = pet_idle_message(action, pet_.stage);
+  if (action == PetIdleAction::Hungry) sound_.play(BunnySoundId::Hungry);
+  if (action == PetIdleAction::Tired) sound_.play(BunnySoundId::Tired);
   if (loadRabbit()) requestUpdate();
 }
 
@@ -224,6 +304,7 @@ void BunnyActivity::tapEgg() {
     persist();
     screen_ = Screen::Hatched;
     untilMs_ = millis() + kHatchedMs;
+    sound_.play(BunnySoundId::Hatch);
   }
   artOk_ = loadEggArt();
   requestUpdate();
@@ -269,6 +350,7 @@ void BunnyActivity::loop() {
   int tapX = 0;
   int tapY = 0;
   const bool tapped = mappedInput.wasScreenTapped(tapX, tapY);
+  sound_.update();
 
   switch (screen_) {
     case Screen::Egg:
@@ -309,13 +391,19 @@ void BunnyActivity::loop() {
         if (loadRabbit()) requestUpdate();
         // Care just paid out growth: this is when a stage can become due.
         checkLifecycle();
+      } else if (pose_ == PetPose::Idle && !tapped) {
+        if (settings_.animation) runIdleAnimation();
       } else if (pose_ == PetPose::Idle && tapped) {
         const int row = energyRowY();
         const bool onEnergy = tapX > renderer.getScreenWidth() / 2 && tapY >= row - 8 &&
                               tapY < row + renderer.getLineHeight(UI_12_FONT_ID) + 8;
         if (onEnergy && pet_.needs.energy < 100) {
           rest();
-        } else if (tapY >= actionBarY()) {
+        } else if (tapY >= switchRowY() - 8 && tapY < switchRowY() + renderer.getLineHeight(UI_10_FONT_ID) + 14) {
+          // The left half is sound (only where there is a buzzer), the right is animation.
+          const bool left = tapX < renderer.getScreenWidth() / 2;
+          if (!left || sound_.available()) toggleSwitch(left);
+        } else if (tapY >= actionBarY() && tapY < actionBarY() + 142) {
           // An exhausted pet cannot be fed or played with; the same tap puts it to bed.
           if (petMustRest(pet_)) {
             rest();
@@ -449,9 +537,22 @@ void BunnyActivity::renderHome() {
   const int barY = actionBarY();
   drawActionBar(barY);
 
+  const int rowY = switchRowY();
   char day[16];
   snprintf(day, sizeof(day), "DAY %u", static_cast<unsigned>(pet_.day));
-  renderer.drawText(UI_10_FONT_ID, (sw - renderer.getTextWidth(UI_10_FONT_ID, day)) / 2, barY + 150, day);
+  renderer.drawText(UI_10_FONT_ID, (sw - renderer.getTextWidth(UI_10_FONT_ID, day)) / 2, rowY, day);
+
+  // The two switches, underlined like the other taps. Sound only where there is a buzzer.
+  const int underY = rowY + renderer.getLineHeight(UI_10_FONT_ID);
+  if (sound_.available()) {
+    const char* label = settings_.sound ? "SOUND ON" : "SOUND OFF";
+    renderer.drawText(UI_10_FONT_ID, kMargin, rowY, label);
+    renderer.drawLine(kMargin, underY, kMargin + renderer.getTextWidth(UI_10_FONT_ID, label), underY);
+  }
+  const char* anim = settings_.animation ? "ANIMATION ON" : "ANIMATION OFF";
+  const int animW = renderer.getTextWidth(UI_10_FONT_ID, anim);
+  renderer.drawText(UI_10_FONT_ID, sw - kMargin - animW, rowY, anim);
+  renderer.drawLine(sw - kMargin - animW, underY, sw - kMargin, underY);
 }
 
 void BunnyActivity::renderEgg() {

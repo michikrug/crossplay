@@ -12,9 +12,8 @@
 
 enum class PetPose : uint8_t { Idle, Feed, Pet, Play };
 
-// Idle poses only; blink, ear twitch and the other animation frames come with the
-// animation step.
-enum class PetIdleFrame : uint8_t { Normal, Hungry, Tired };
+// Normal, Hungry and Tired follow the mood; the rest are the short idle actions.
+enum class PetIdleFrame : uint8_t { Normal, Hungry, Tired, Blink, EarTwitch, LookAround, Stretch };
 
 // Hunger shows before tiredness, the order pet_core_mood uses.
 inline PetIdleFrame petIdleFrameFor(const PetCoreState& pet) {
@@ -43,9 +42,13 @@ inline void petArtName(const PetCoreState& pet, const PetPose pose, const PetIdl
     case PetLifeStage::Child: {
       const char* prefix = pet.stage == PetLifeStage::Child ? "child_" : "";
       if (pose == PetPose::Idle) {
-        const char* frameName = frame == PetIdleFrame::Hungry  ? "_hungry"
-                                : frame == PetIdleFrame::Tired ? "_tired"
-                                                               : "";
+        const char* frameName = frame == PetIdleFrame::Hungry       ? "_hungry"
+                                : frame == PetIdleFrame::Tired      ? "_tired"
+                                : frame == PetIdleFrame::Blink      ? "_blink"
+                                : frame == PetIdleFrame::EarTwitch  ? "_ear_twitch"
+                                : frame == PetIdleFrame::LookAround ? "_look_around"
+                                : frame == PetIdleFrame::Stretch    ? "_stretch"
+                                                                    : "";
         snprintf(out, sizeof(out), "%sidle%s%s", prefix, frameName, suffix);
       } else {
         snprintf(out, sizeof(out), "%s%s%s", prefix, poseName, suffix);
@@ -61,8 +64,14 @@ inline void petArtName(const PetCoreState& pet, const PetPose pose, const PetIdl
       const char* branch = pet.branch == PetPersonalityBranch::Affectionate ? "affectionate"
                            : pet.branch == PetPersonalityBranch::Active     ? "active"
                                                                             : "foodie";
-      // A hungry youth or adult shows the feeding pose, as Bunny does.
-      const char* name = pose == PetPose::Idle && frame == PetIdleFrame::Hungry ? "feed" : poseName;
+      // A hungry youth or adult shows the feeding pose, and every idle action their one
+      // signature pose, as Bunny does.
+      const bool action =
+          frame != PetIdleFrame::Normal && frame != PetIdleFrame::Tired && frame != PetIdleFrame::Hungry;
+      const char* name = pose != PetPose::Idle           ? poseName
+                         : frame == PetIdleFrame::Hungry ? "feed"
+                         : action                        ? "signature"
+                                                         : poseName;
       snprintf(out, sizeof(out), "%s_%s_%s%s", stage, branch, name, suffix);
       return;
     }

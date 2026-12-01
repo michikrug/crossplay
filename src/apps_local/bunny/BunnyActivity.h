@@ -10,9 +10,12 @@
 
 #include "../../activities/Activity.h"
 #include "BunnyArt.h"
+#include "BunnySound.h"
 #include "PetArt.h"
 #include "PetCore.h"
 #include "PetDialogue.h"
+#include "PetIdle.h"
+#include "PetSettings.h"
 #include "PetStore.h"
 
 class BunnyActivity final : public Activity {
@@ -63,6 +66,10 @@ class BunnyActivity final : public Activity {
   int energyRowY() const;
   int wakeButtonY() const;
   void care(int cell);
+  // A short blink, ear twitch, look around or stretch now and then, while idle.
+  void runIdleAnimation();
+  int switchRowY() const;
+  void toggleSwitch(bool soundSwitch);
   void tapEgg();
   void chooseTapped(int y);
   // Settles what is due after growth: a personality question, or growing up.
@@ -87,6 +94,13 @@ class BunnyActivity final : public Activity {
   PetPose pose_ = PetPose::Idle;
   const char* message_ = nullptr;
   bool sleepFrame_ = false;
+  BunnySettings settings_;
+  BunnySound sound_;
+  bool idleActive_ = false;
+  PetIdleFrame idleFrame_ = PetIdleFrame::Normal;
+  PetIdleAction lastIdle_[2] = {PetIdleAction::None, PetIdleAction::None};
+  unsigned long nextIdleMs_ = 0;
+  unsigned long idleUntilMs_ = 0;
   uint8_t eggTaps_ = 0;
   unsigned long untilMs_ = 0;  // when the timed pose or screen ends
 };

@@ -32,6 +32,30 @@ PetSaveRecord readSlot(const size_t slot) {
 
 }  // namespace
 
+namespace {
+constexpr char kSettingsPath[] = "/.crosspoint/bunny/settings.bin";
+}
+
+bool PetStore::loadSettings(BunnySettings& s) {
+  HalFile file;
+  if (!Storage.openFileForRead("BNY", kSettingsPath, file)) return false;
+  uint8_t bytes[kBunnySettingsBytes];
+  if (file.read(bytes, sizeof(bytes)) != static_cast<int>(sizeof(bytes))) return false;
+  return bunnySettingsDecode(bytes, s);
+}
+
+bool PetStore::saveSettings(const BunnySettings& s) {
+  uint8_t bytes[kBunnySettingsBytes];
+  bunnySettingsEncode(s, bytes);
+  if (!Storage.ensureDirectoryExists("/.crosspoint/bunny")) return false;
+  HalFile file;
+  if (!Storage.openFileForWrite("BNY", kSettingsPath, file) || file.write(bytes, sizeof(bytes)) != sizeof(bytes)) {
+    LOG_ERR("BNY", "Settings not saved");
+    return false;
+  }
+  return true;
+}
+
 bool PetStore::load(PetCoreState& state) {
   PetSaveRecord records[kPetSaveSlotCount];
   for (size_t i = 0; i < kPetSaveSlotCount; ++i) records[i] = readSlot(i);

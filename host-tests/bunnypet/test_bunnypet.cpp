@@ -1,0 +1,382 @@
+// The pet core, its save record and the wall-clock adapter.
+//
+// What these pin down, because the app depends on each:
+//  - care is paced: daily growth and bond caps, and a per-action reward limit;
+//  - time only moves forward: a clock that jumps back, or one that was never set,
+//    must not age or rewind the pet;
+//  - the offline gap is bounded, so a month away costs 14 days, not a dead pet;
+//  - a damaged save slot never loses the pet while the other slot is intact.
+
+#include <cstdio>
+#include <cstring>
+#include <string>
+
+#include "../../src/apps_local/ClockFloor.h"
+#include "../../src/apps_local/bunny/PetArt.h"
+#include "../../src/apps_local/bunny/PetCore.h"
+#include "../../src/apps_local/bunny/PetSave.h"
+#include "../../src/apps_local/bunny/PetTime.h"
+
+namespace {
+
+int checks = 0;
+int failures = 0;
+
+void check(const bool ok, const char* what) {
+  ++checks;
+  if (!ok) {
+    ++failures;
+    std::printf("  FAIL: %s\n", what);
+  }
+}
+
+constexpr uint32_t kDay = 20000;  // an arbitrary care-day key
+
+const PetCoreProfile& profile() { return pet_core_production_profile(); }
+
+void testCareIsPaced() {
+  PetCoreState s = {};
+  const auto feed1 = pet_core_apply_action_for_day(s, PetCoreAction::Feed, profile(), kDay);
+  check(feed1.growth_delta == 4 && feed1.bond_delta == 1, "the first feeding of the day pays 4 growth, 1 bond");
+  const auto feed2 = pet_core_apply_action_for_day(s, PetCoreAction::Feed, profile(), kDay);
+  check(feed2.growth_delta == 2, "the second pays 2");
+  const auto feed3 = pet_core_apply_action_for_day(s, PetCoreAction::Feed, profile(), kDay);
+  check(feed3.growth_delta == 0 && feed3.bond_delta == 0, "the third pays nothing: feeding is not a growth farm");
+  check(s.needs.food == 100, "but it still fills the bowl, clamped at 100");
+
+  PetCoreState t = {};
+  pet_core_apply_action_for_day(t, PetCoreAction::Feed, profile(), kDay);  // 4
+  pet_core_apply_action_for_day(t, PetCoreAction::Feed, profile(), kDay);  // 2
+  pet_core_apply_action_for_day(t, PetCoreAction::Play, profile(), kDay);  // 3
+  pet_core_apply_action_for_day(t, PetCoreAction::Pet, profile(), kDay);   // 1
+  check(t.growth_earned_today == 10, "four kinds of care add up to the 10-growth daily cap");
+  const auto more = pet_core_apply_action_for_day(t, PetCoreAction::Pet, profile(), kDay);
+  check(more.growth_delta == 0, "nothing more is earned that day");
+  check(t.bond_earned_today <= profile().daily_bond_limit, "bond stays under its own daily cap");
+}
+
+void testCareStreak() {
+  PetCoreState s = {};
+  pet_core_apply_action_for_day(s, PetCoreAction::Pet, profile(), kDay);
+  pet_core_apply_action_for_day(s, PetCoreAction::Pet, profile(), kDay);
+  check(s.care_streak == 1, "two actions on one day are one day of care");
+  pet_core_apply_action_for_day(s, PetCoreAction::Pet, profile(), kDay + 1);
+  check(s.care_streak == 2 && s.best_care_streak == 2, "the next day extends the streak");
+  pet_core_apply_action_for_day(s, PetCoreAction::Pet, profile(), kDay + 3);
+  check(s.care_streak == 1 && s.best_care_streak == 2, "a missed day restarts it, the best is kept");
+}
+
+void testPlayCostsEnergy() {
+  PetCoreState s = {};
+  pet_core_apply_action_for_day(s, PetCoreAction::Play, profile(), kDay);
+  check(s.needs.energy == 72 && s.needs.joy == 92 && s.needs.food == 76, "play: +12 joy, -8 energy, -4 food");
+}
+
+void testRestToggles() {
+  PetCoreState s = {};
+  pet_core_apply_action_for_day(s, PetCoreAction::Rest, profile(), kDay);
+  check(s.activity == PetActivity::Sleeping, "rest puts the pet to sleep");
+  pet_core_apply_action_for_day(s, PetCoreAction::Rest, profile(), kDay);
+  check(s.activity == PetActivity::Idle, "and again wakes it");
+
+  PetCoreState a = {};
+  a.needs.energy = 10;
+  a.activity = PetActivity::Sleeping;
+  pet_core_advance_minutes(a, 5, profile(), false);
+  check(a.needs.energy == 40, "sleeping restores 6 energy a minute");
+  PetCoreState b = {};
+  b.needs.energy = 40;
+  pet_core_advance_minutes(b, 5, profile(), false);
+  check(b.needs.energy == 35, "awake costs 1 a minute");
+}
+
+void testOfflineTimeIsGentleAndBounded() {
+  PetCoreState watched = {};
+  pet_core_advance_minutes(watched, 100, profile(), false);
+  check(watched.needs.food == 0, "watched minutes can empty the bowl");
+
+  PetCoreState away = {};
+  pet_core_advance_minutes(away, 100, profile(), true);
+  check(away.needs.food == 15 && away.needs.joy >= 15, "an offline gap stops at the floor: 15");
+
+  PetCoreState month = {};
+  pet_core_advance_minutes(month, 31u * 24u * 60u, profile(), true);
+  check(month.age_minutes == profile().maximum_offline_minutes, "a month away counts as 14 days");
+}
+
+void testCareMistake() {
+  PetCoreState s = {};
+  s.needs.energy = 5;
+  pet_core_advance_minutes(s, 1, profile(), false);
+  check(s.care_mistakes == 1 && s.bond == 17, "a need at rock bottom is a mistake and costs a point of bond");
+  pet_core_advance_minutes(s, 30, profile(), false);
+  check(s.care_mistakes == 1, "one an hour at most");
+}
+
+void testMood() {
+  PetCoreState s = {};
+  s.needs.food = 30;
+  check(pet_core_mood(s) == PetMood::Hungry, "hunger outranks everything");
+  s.needs.food = 80;
+  s.needs.energy = 35;
+  check(pet_core_mood(s) == PetMood::Tired, "then tiredness");
+  s.activity = PetActivity::Sleeping;
+  check(pet_core_mood(s) != PetMood::Tired, "a sleeping pet is not tired");
+  s.activity = PetActivity::Idle;
+  s.needs.energy = 80;
+  s.needs.joy = 90;
+  check(pet_core_mood(s) == PetMood::Ecstatic, "joy 90 is ecstatic");
+  s.needs.joy = 14;
+  check(pet_core_mood(s) == PetMood::Miserable, "joy under 15 is miserable");
+}
+
+void testEvolution() {
+  PetCoreState s = {};
+  check(!pet_core_can_evolve(s, profile()), "a fresh hatchling has not grown enough");
+  s.growth = profile().hatchling_growth_limit;
+  check(pet_core_can_evolve(s, profile()), "at the growth limit, with its needs met, it can");
+  s.needs.food = 39;
+  check(!pet_core_can_evolve(s, profile()), "but not while a need is below 40");
+  s.needs.food = 80;
+  check(pet_core_evolve(s, profile()) && s.stage == PetLifeStage::Child, "hatchling -> child");
+  check(s.activity == PetActivity::Evolving && !s.evolution_ready, "the evolution animation state is set");
+
+  s.growth = profile().child_growth_limit;
+  check(!pet_core_evolve(s, profile()), "a child cannot become a youth before it has a personality");
+  pet_core_choose_personality(s, PetPersonalityBranch::Foodie);
+  check(pet_core_evolve(s, profile()) && s.stage == PetLifeStage::Youth, "with one, it can");
+
+  s.growth = profile().youth_growth_limit;
+  check(pet_core_evolve(s, profile()) && s.stage == PetLifeStage::Adult, "youth -> adult");
+  check(!pet_core_can_evolve(s, profile()), "adults do not evolve");
+
+  PetCoreState egg = {};
+  egg.stage = PetLifeStage::Egg;
+  check(!pet_core_can_evolve(egg, profile()), "an egg hatches by taps, not growth");
+}
+
+void testPersonality() {
+  PetCoreState s = {};
+  s.foodie_score = 10;
+  s.affectionate_score = 4;
+  auto d = pet_core_personality_decision(s);
+  check(!d.choice_required && d.automatic_branch == PetPersonalityBranch::Foodie, "a six-point lead decides");
+  s.foodie_score = 9;
+  d = pet_core_personality_decision(s);
+  check(d.choice_required, "five points is a tie the owner breaks");
+  check(pet_core_choose_personality(s, PetPersonalityBranch::Active), "the owner picks");
+  check(!pet_core_choose_personality(s, PetPersonalityBranch::Foodie), "and it cannot be changed");
+  PetCoreState u = {};
+  check(!pet_core_choose_personality(u, PetPersonalityBranch::Undecided), "undecided is not a choice");
+}
+
+void testEnvironmentAdvancesByDifference() {
+  PetCoreState s = {};
+  PetEnvironmentSnapshot env = {};
+  env.rtc_valid = true;
+  env.rtc_epoch_seconds = 1'800'000'000;
+  pet_core_apply_environment(s, env, profile());
+  check(s.age_minutes == 0 && s.last_rtc_epoch_seconds == env.rtc_epoch_seconds,
+        "the first reading only stamps the time");
+  check(s.current_day_key == env.rtc_epoch_seconds / 86400, "and the care day");
+
+  env.rtc_epoch_seconds += 60 * 10 + 30;
+  env.elapsed_time_is_offline = true;
+  pet_core_apply_environment(s, env, profile());
+  check(s.age_minutes == 10, "ten whole minutes passed; the odd 30 seconds do not count yet");
+
+  const uint32_t before = s.last_rtc_epoch_seconds;
+  const uint32_t age = s.age_minutes;
+  env.rtc_epoch_seconds -= 5000;
+  pet_core_apply_environment(s, env, profile());
+  check(s.age_minutes == age && s.last_rtc_epoch_seconds == before, "a clock that jumps back changes nothing");
+
+  PetEnvironmentSnapshot unset = {};
+  pet_core_apply_environment(s, unset, profile());
+  check(s.age_minutes == age && s.last_rtc_epoch_seconds == before, "an invalid reading changes nothing");
+
+  PetCoreState nextDay = s;
+  env.rtc_epoch_seconds = before + 86400;
+  pet_core_apply_environment(nextDay, env, profile());
+  check(nextDay.day == s.day + 1 && nextDay.growth_earned_today == 0, "a new calendar day resets the daily counters");
+
+  PetCoreState egg = {};
+  egg.stage = PetLifeStage::Egg;
+  env.rtc_epoch_seconds = 1'800'000'000;
+  pet_core_apply_environment(egg, env, profile());
+  env.rtc_epoch_seconds += 36000;
+  pet_core_apply_environment(egg, env, profile());
+  check(egg.age_minutes == 0 && egg.needs.food == 80, "an egg does not age");
+}
+
+void testSanitize() {
+  PetCoreState s = {};
+  s.needs.food = 250;
+  s.bond = 200;
+  s.day = 0;
+  s.branch = static_cast<PetPersonalityBranch>(9);
+  s.activity = PetActivity::Reserved;
+  pet_core_sanitize(s, profile());
+  check(s.needs.food == 100 && s.bond == 100 && s.day == 1, "out-of-range fields are clamped");
+  check(s.branch == PetPersonalityBranch::Undecided && s.activity == PetActivity::Idle, "and bad enums reset");
+}
+
+PetSaveRecord recordAt(const uint32_t sequence, const uint16_t growth) {
+  PetCoreState s = {};
+  s.growth = growth;
+  return pet_save_make_record(s, sequence, 1'800'000'000);
+}
+
+void testSaveRecord() {
+  const PetSaveRecord r = recordAt(5, 77);
+  check(pet_save_validate(r), "a fresh record validates");
+
+  PetSaveRecord bad = r;
+  bad.state.growth ^= 1;
+  check(!pet_save_validate(bad), "a flipped bit in the state fails the checksum");
+  bad = r;
+  bad.magic = 0;
+  check(!pet_save_validate(bad), "no magic, no pet");
+  bad = r;
+  bad.format_version++;
+  check(!pet_save_validate(bad), "a different format version is refused");
+  bad = r;
+  bad.state_size++;
+  check(!pet_save_validate(bad), "a different state size is refused");
+  bad = r;
+  bad.state.version++;
+  bad.checksum = pet_save_checksum(reinterpret_cast<const uint8_t*>(&bad.state), sizeof(bad.state));
+  check(!pet_save_validate(bad), "a state from another core version is refused even with a good checksum");
+}
+
+void testSlotSelection() {
+  PetSaveRecord slots[2] = {recordAt(4, 10), recordAt(5, 20)};
+  check(pet_save_select_newest(slots, 2) == 1, "the higher sequence is newest");
+  check(pet_save_select_write_slot(slots, 2) == 0, "and the older slot is overwritten next");
+
+  slots[1].state.growth ^= 1;  // the newest is damaged
+  check(pet_save_select_newest(slots, 2) == 0, "a damaged newest slot falls back to the other");
+  check(pet_save_select_write_slot(slots, 2) == 1, "and the damaged one is the next to be rewritten");
+
+  slots[0].magic = 0;
+  check(pet_save_select_newest(slots, 2) == -1, "no valid slot reports none");
+
+  PetSaveRecord wrap[2] = {recordAt(0xFFFFFFFFu, 1), recordAt(1, 2)};
+  check(pet_save_select_newest(wrap, 2) == 1, "sequence 1 follows 0xFFFFFFFF");
+}
+
+void testWallClockAdapter() {
+  const int64_t built = clockfloor::epochOfBuildDate(__DATE__);
+  const auto good = petEnvironment(built + 3600, true);
+  check(good.rtc_valid && good.rtc_epoch_seconds == built + 3600 && good.elapsed_time_is_offline,
+        "a plausible time passes through");
+  check(!petEnvironment(1770379200, true).rtc_valid, "the Sticky's never-set February is not today");
+  check(!petEnvironment(0, true).rtc_valid, "epoch zero is not a time");
+  check(!petEnvironment(INT64_C(0x100000000), true).rtc_valid, "past 2106 does not fit the core's 32 bits");
+}
+
+bool artExists(const char* name) {
+  // run.sh cd's here, so the converter's output folder is two levels up.
+  const std::string path = std::string("../../assets_local/bunny/") + name + ".bin";
+  FILE* f = std::fopen(path.c_str(), "rb");
+  if (f != nullptr) std::fclose(f);
+  return f != nullptr;
+}
+
+void testEveryPoseHasArt() {
+  const PetLifeStage stages[] = {PetLifeStage::Hatchling, PetLifeStage::Child, PetLifeStage::Youth,
+                                 PetLifeStage::Adult};
+  const PetPersonalityBranch branches[] = {PetPersonalityBranch::Foodie, PetPersonalityBranch::Affectionate,
+                                           PetPersonalityBranch::Active, PetPersonalityBranch::Undecided};
+  const PetPose poses[] = {PetPose::Idle, PetPose::Feed, PetPose::Pet, PetPose::Play};
+  const PetIdleFrame frames[] = {PetIdleFrame::Normal, PetIdleFrame::Hungry, PetIdleFrame::Tired};
+  int missing = 0;
+  int total = 0;
+  for (const auto stage : stages) {
+    for (const auto branch : branches) {
+      for (const auto pose : poses) {
+        for (const auto frame : frames) {
+          for (const bool mask : {false, true}) {
+            PetCoreState s = {};
+            s.stage = stage;
+            s.branch = branch;
+            char name[40];
+            petArtName(s, pose, frame, mask, name);
+            ++total;
+            if (!artExists(name)) {
+              ++missing;
+              std::printf("  no art for %s\n", name);
+            }
+          }
+        }
+      }
+    }
+  }
+  check(missing == 0 && total > 0, "every stage, personality, pose and frame names a file that exists");
+
+  PetCoreState egg = {};
+  egg.stage = PetLifeStage::Egg;
+  char name[40];
+  petArtName(egg, PetPose::Idle, PetIdleFrame::Normal, true, name);
+  check(artExists(name), "and so does the egg");
+}
+
+void testArtNames() {
+  char name[40];
+  PetCoreState s = {};
+  petArtName(s, PetPose::Idle, PetIdleFrame::Normal, false, name);
+  check(std::strcmp(name, "idle") == 0, "a hatchling idles as 'idle'");
+  petArtName(s, PetPose::Idle, PetIdleFrame::Tired, true, name);
+  check(std::strcmp(name, "idle_tired_mask") == 0, "tired, cut out");
+  s.stage = PetLifeStage::Child;
+  petArtName(s, PetPose::Feed, PetIdleFrame::Normal, false, name);
+  check(std::strcmp(name, "child_feed") == 0, "a child feeds as child_feed");
+  s.stage = PetLifeStage::Adult;
+  s.branch = PetPersonalityBranch::Active;
+  petArtName(s, PetPose::Idle, PetIdleFrame::Hungry, false, name);
+  check(std::strcmp(name, "adult_active_feed") == 0, "a hungry adult shows its feeding pose");
+}
+
+void testIdleFrameFollowsMood() {
+  PetCoreState s = {};
+  check(petIdleFrameFor(s) == PetIdleFrame::Normal, "a content pet idles normally");
+  s.needs.energy = 20;
+  check(petIdleFrameFor(s) == PetIdleFrame::Tired, "low energy looks tired");
+  s.needs.food = 20;
+  check(petIdleFrameFor(s) == PetIdleFrame::Hungry, "hunger shows before tiredness");
+}
+
+void testGrowthLimit() {
+  PetCoreState s = {};
+  check(pet_core_growth_limit(s, profile()) == profile().hatchling_growth_limit, "a hatchling grows to 30");
+  s.stage = PetLifeStage::Child;
+  check(pet_core_growth_limit(s, profile()) == profile().child_growth_limit, "a child to 120");
+  s.stage = PetLifeStage::Adult;
+  s.growth = 280;
+  check(pet_core_growth_limit(s, profile()) == 280, "an adult has no further limit");
+}
+
+}  // namespace
+
+int main() {
+  testEveryPoseHasArt();
+  testArtNames();
+  testIdleFrameFollowsMood();
+  testGrowthLimit();
+  testCareIsPaced();
+  testCareStreak();
+  testPlayCostsEnergy();
+  testRestToggles();
+  testOfflineTimeIsGentleAndBounded();
+  testCareMistake();
+  testMood();
+  testEvolution();
+  testPersonality();
+  testEnvironmentAdvancesByDifference();
+  testSanitize();
+  testSaveRecord();
+  testSlotSelection();
+  testWallClockAdapter();
+  std::printf("%s %d checks, %d failed\n", failures == 0 ? "PASS" : "FAIL", checks, failures);
+  return failures == 0 ? 0 : 1;
+}

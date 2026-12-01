@@ -247,6 +247,8 @@ void BunnyActivity::rest() {
   advance(false);
   pet_core_apply_action(pet_, PetCoreAction::Rest, pet_core_production_profile());
   persist();
+  sound_.play(petSoundFor(
+      pet_, pet_.activity == PetActivity::Sleeping ? PetPerformance::FallingAsleep : PetPerformance::Waking, nullptr));
   if (pet_.activity == PetActivity::Sleeping) {
     screen_ = Screen::Sleep;
     untilMs_ = millis() + kSleepTickMs;
@@ -327,20 +329,20 @@ void BunnyActivity::finishOuting() {
   showHome();
 }
 
+void BunnyActivity::tooTired() {
+  message_ = petTooTiredLine(pet_);
+  sound_.play(petSoundFor(pet_, PetPerformance::Speaking, message_));
+  // Held like a line from TALK, then the bubble goes back to asking to be tucked in.
+  talkActive_ = true;
+  talkUntilMs_ = millis() + kTalkMs;
+  nextIdleMs_ = talkUntilMs_ + pet_idle_next_delay_ms(esp_random());
+  requestUpdate();
+}
+
 void BunnyActivity::talk() {
   advance(false);
   message_ = petTalkLine(pet_, esp_random());
-  // The same order as the line: a need first, otherwise the voice follows how close it is to you.
-  const PetDialogueContext context = pet_dialogue_context_for_state(pet_);
-  if (context == PetDialogueContext::Hungry) {
-    sound_.play(BunnySoundId::Hungry);
-  } else if (context == PetDialogueContext::Tired) {
-    sound_.play(BunnySoundId::Tired);
-  } else {
-    sound_.play(pet_.bond >= 70   ? BunnySoundId::VoiceClose
-                : pet_.bond >= 35 ? BunnySoundId::VoiceWarm
-                                  : BunnySoundId::VoiceShy);
-  }
+  sound_.play(petSoundFor(pet_, PetPerformance::Speaking, message_));
   talkActive_ = true;
   talkUntilMs_ = millis() + kTalkMs;
   // Hold the idle animation back, or it would replace the line.
@@ -364,13 +366,10 @@ void BunnyActivity::care(const int cell) {
   idleActive_ = false;
   talkActive_ = false;
   say(kContexts[cell]);
-  if (cell == 0) {
-    sound_.play(BunnySoundId::Eat);
-  } else if (cell == 1) {
-    sound_.play(pet_.bond < 35 ? BunnySoundId::CooShy : BunnySoundId::CooWarm);
-  } else {
-    sound_.play(pet_.needs.energy < 35 ? BunnySoundId::PlayTired : BunnySoundId::Play);
-  }
+  const PetPerformance performance = cell == 0   ? PetPerformance::Eating
+                                     : cell == 1 ? PetPerformance::ReceivingPet
+                                                 : PetPerformance::Playing;
+  sound_.play(petSoundFor(pet_, performance, message_));
   untilMs_ = millis() + kPoseMs;
   if (loadRabbit()) requestUpdate();
 }
@@ -414,8 +413,8 @@ void BunnyActivity::runIdleAnimation() {
   idleUntilMs_ = millis() + kIdleMs;
   LOG_DBG("BNY", "idle %s", pet_idle_action_name(action));
   message_ = pet_idle_message(action, pet_.stage);
-  if (action == PetIdleAction::Hungry) sound_.play(BunnySoundId::Hungry);
-  if (action == PetIdleAction::Tired) sound_.play(BunnySoundId::Tired);
+  // Only hunger is voiced, and once per hungry episode; every other idle frame is silent.
+  if (action == PetIdleAction::Hungry) sound_.play(petHungerOnce(pet_, alerts_));
   if (loadRabbit()) requestUpdate();
 }
 
@@ -526,6 +525,7 @@ void BunnyActivity::loop() {
         advance(false);
         if (petWakeIfRested(pet_)) {
           persist();
+          sound_.play(petSoundFor(pet_, PetPerformance::Waking, nullptr));
           showHome();
         } else {
           sleepFrame_ = !sleepFrame_;
@@ -541,6 +541,8 @@ void BunnyActivity::loop() {
         pose_ = PetPose::Idle;
         pet_.activity = PetActivity::Idle;
         sayHome();
+        // Playing may have used the last of its energy: it sighs once, after the cue for the play itself.
+        sound_.play(petEmptyEnergyOnce(pet_, alerts_));
         if (loadRabbit()) requestUpdate();
         // Care just paid out growth: this is when a stage can become due.
         checkLifecycle();
@@ -572,7 +574,7 @@ void BunnyActivity::loop() {
           // An exhausted pet cannot be fed or played with; the same tap puts it to bed.
           const int cell = std::clamp(tapX * 3 / renderer.getScreenWidth(), 0, 2);
           if (petMustRest(pet_)) {
-            rest();
+            tooTired();
           } else if (cell == 1) {
             talk();
           } else {

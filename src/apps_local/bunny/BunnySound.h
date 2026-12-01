@@ -1,20 +1,7 @@
 #pragma once
 
+#include "PetSound.h"
 #include "ToneSequencer.h"
-
-enum class BunnySoundId : uint8_t {
-  Hatch,
-  Eat,
-  CooShy,
-  CooWarm,
-  Play,
-  PlayTired,
-  Hungry,
-  Tired,
-  VoiceShy,
-  VoiceWarm,
-  VoiceClose
-};
 
 // The rabbit's voice on the board's passive buzzer. Off unless enabled, and a
 // silent no-op on boards without one (the SDK links stub bodies there, and the
@@ -26,7 +13,10 @@ class BunnySound {
   bool begin();
   bool available() const { return available_; }
   void setEnabled(const bool on) { enabled_ = on; }
-  void play(BunnySoundId id);
+  void play(BunnySoundId id, uint8_t variant = 0);
+  void play(const PetSoundCue& cue) {
+    if (cue.audible()) play(cue.id, cue.variant);
+  }
   // Call every loop().
   void update();
   void end();

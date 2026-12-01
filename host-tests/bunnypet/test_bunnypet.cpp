@@ -24,6 +24,7 @@
 #include "../../src/apps_local/bunny/PetOuting.h"
 #include "../../src/apps_local/bunny/PetSave.h"
 #include "../../src/apps_local/bunny/PetSettings.h"
+#include "../../src/apps_local/bunny/PetSound.h"
 #include "../../src/apps_local/bunny/PetText.h"
 #include "../../src/apps_local/bunny/PetTime.h"
 #include "../../src/apps_local/bunny/ToneSequencer.h"
@@ -1028,9 +1029,125 @@ void testIdleAllowed() {
   check(!petIdleAllowed(egg), "nor an egg");
 }
 
+void testSoundCues() {
+  PetCoreState s = {};
+  s.bond = 20;
+  check(petSoundFor(s, PetPerformance::Eating, "X").id == BunnySoundId::Eat, "eating has its own cue");
+  check(petSoundFor(s, PetPerformance::ReceivingPet, "X").id == BunnySoundId::CooShy, "a shy rabbit coos shyly");
+  s.bond = 35;
+  check(petSoundFor(s, PetPerformance::ReceivingPet, "X").id == BunnySoundId::CooWarm, "and warmly from love 35");
+  check(petSoundFor(s, PetPerformance::Playing, "X").id == BunnySoundId::Play, "a rested rabbit plays");
+  s.needs.energy = 9;
+  check(petSoundFor(s, PetPerformance::Playing, "X").id == BunnySoundId::PlayTired,
+        "under 10 energy the play is tired");
+  s.needs.energy = 35;
+  check(petSoundFor(s, PetPerformance::Playing, "X").id == BunnySoundId::Play, "but not at 35, which only looks tired");
+
+  PetCoreState empty = {};
+  empty.needs.energy = 0;
+  check(petSoundFor(empty, PetPerformance::Eating, "X").id == BunnySoundId::VoiceTired &&
+            petSoundFor(empty, PetPerformance::Playing, "X").id == BunnySoundId::VoiceTired,
+        "an exhausted rabbit only sighs, whatever it was asked");
+  check(petSoundFor(empty, PetPerformance::FallingAsleep, nullptr).id == BunnySoundId::Sleep, "except to fall asleep");
+  check(petSoundFor(s, PetPerformance::Waking, nullptr).id == BunnySoundId::Wake, "and to wake");
+
+  // Speaking: need first, then sulking, then personality, then love.
+  PetCoreState v = {};
+  v.stage = PetLifeStage::Adult;
+  v.branch = PetPersonalityBranch::Active;
+  v.bond = 90;
+  check(petSoundFor(v, PetPerformance::Speaking, "X").id == BunnySoundId::VoiceActive,
+        "an active adult has its own voice");
+  v.branch = PetPersonalityBranch::Foodie;
+  check(petSpeakingVoice(v) == BunnySoundId::VoiceFoodie, "so does a foodie");
+  v.branch = PetPersonalityBranch::Affectionate;
+  check(petSpeakingVoice(v) == BunnySoundId::VoiceAffectionate, "and an affectionate one");
+  v.needs.food = 10;
+  check(petSpeakingVoice(v) == BunnySoundId::VoiceHungry, "but hunger comes first");
+  v.needs.food = 80;
+  v.needs.energy = 20;
+  check(petSpeakingVoice(v) == BunnySoundId::VoiceTired, "then tiredness");
+  v.needs.energy = 80;
+  v.needs.joy = 20;
+  check(petSpeakingVoice(v) == BunnySoundId::VoiceSad, "then a sulk");
+  PetCoreState c = {};
+  c.bond = 10;
+  check(petSpeakingVoice(c) == BunnySoundId::VoiceShy, "a hatchling it hardly knows is shy");
+  c.bond = 50;
+  check(petSpeakingVoice(c) == BunnySoundId::VoiceWarm, "warm in the middle");
+  c.bond = 70;
+  check(petSpeakingVoice(c) == BunnySoundId::VoiceClose, "close from love 70");
+}
+
+void testSoundVariantAndAlerts() {
+  const uint8_t a = petSoundVariant("YUM YUM!");
+  check(a < 3 && a == petSoundVariant("YUM YUM!"), "a line always gets the same pitch");
+  int seen[3] = {0, 0, 0};
+  const char* lines[] = {"YUM YUM!",     "THAT FEELS SO NICE!", "JUST VIBING.",        "HOP HOP HOP.",
+                         "BIG STRETCH!", "DID YOU HEAR THAT?",  "CARROT. NOW. PLEASE."};
+  for (const char* l : lines) ++seen[petSoundVariant(l)];
+  check(seen[0] > 0 && seen[1] > 0 && seen[2] > 0, "and different lines use all three pitches");
+  check(petSoundVariant(nullptr) < 3, "no line is fine");
+
+  PetNeedAlerts alerts;
+  PetCoreState s = {};
+  check(!petHungerOnce(s, alerts).audible(), "a fed rabbit says nothing");
+  s.needs.food = 25;
+  check(petHungerOnce(s, alerts).id == BunnySoundId::VoiceHungry, "it announces hunger once");
+  check(!petHungerOnce(s, alerts).audible() && !petHungerOnce(s, alerts).audible(),
+        "and not again while it stays hungry");
+  s.needs.food = 31;
+  check(!petHungerOnce(s, alerts).audible(), "fed enough, it re-arms silently");
+  s.needs.food = 20;
+  check(petHungerOnce(s, alerts).audible(), "and announces the next hunger");
+
+  PetNeedAlerts e;
+  PetCoreState t = {};
+  t.needs.energy = 0;
+  t.activity = PetActivity::Sleeping;
+  check(!petEmptyEnergyOnce(t, e).audible(), "a sleeper is not heard from");
+  t.activity = PetActivity::Idle;
+  check(petEmptyEnergyOnce(t, e).id == BunnySoundId::VoiceTired, "an exhausted rabbit sighs once");
+  check(!petEmptyEnergyOnce(t, e).audible(), "not twice");
+  t.needs.energy = 6;
+  petEmptyEnergyOnce(t, e);
+  t.needs.energy = 0;
+  check(petEmptyEnergyOnce(t, e).audible(), "and again after it has rested");
+  PetCoreState egg = petNewEgg();
+  egg.needs.energy = 0;
+  PetNeedAlerts fresh;
+  check(!petEmptyEnergyOnce(egg, fresh).audible(), "an egg is silent");
+
+  check(petTooTiredLine(egg) == nullptr, "an egg is never too tired");
+  PetCoreState zero = {};
+  zero.needs.energy = 0;
+  check(petTooTiredLine(zero) != nullptr && std::strlen(petTooTiredLine(zero)) <= 40,
+        "an exhausted rabbit refuses, in a line that fits");
+  zero.needs.energy = 1;
+  check(petTooTiredLine(zero) == nullptr, "with a little left it does not");
+}
+
+void testToneVariant() {
+  static const ToneNote notes[] = {{1000, 50, 0}};
+  ToneSequencer seq(fakeStart, fakeStop);
+  g_log.clear();
+  g_clock = 0;
+  seq.play(notes, 1, g_clock, 1);
+  check(g_log.back() == "on 1060@0", "variant 1 is 6% higher");
+  seq.stop();
+  seq.play(notes, 1, g_clock, 2);
+  check(g_log.back() == "on 940@0", "variant 2 is 6% lower");
+  seq.stop();
+  seq.play(notes, 1, g_clock, 0);
+  check(g_log.back() == "on 1000@0", "variant 0 is as written");
+}
+
 }  // namespace
 
 int main() {
+  testSoundCues();
+  testSoundVariantAndAlerts();
+  testToneVariant();
   testStageLabels();
   testDailyGreeting();
   testIdleAllowed();

@@ -11,6 +11,12 @@
 #include "PetDialogue.h"
 #include "PetLifecycle.h"
 
+// What an exhausted rabbit says when asked to eat, talk or play; nullptr when it is not
+// exhausted. Only petting it, or the ENERGY button, puts it to bed.
+inline const char* petTooTiredLine(const PetCoreState& pet) {
+  return petMustRest(pet) ? "TOO TIRED. TUCK ME IN FIRST." : nullptr;
+}
+
 // What the rabbit says when talked to, in Bunny's order: what it needs right now,
 // then, for a youth or adult, a line in its personality's voice (a closer one from
 // love 70), then conversation matched to love. Never nullptr. Talking changes no

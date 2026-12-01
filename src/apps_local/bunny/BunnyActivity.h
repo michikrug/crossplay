@@ -78,6 +78,8 @@ class BunnyActivity final : public Activity {
   void renderOuting();
   void care(int cell);
   void talk();
+  // Zero energy: feeding, talking and playing are refused with a line and a sigh.
+  void tooTired();
   int rabbitX() const;
   int rabbitY(int roomTop) const;
   bool onRabbit(int x, int y) const;
@@ -116,6 +118,7 @@ class BunnyActivity final : public Activity {
   unsigned long nextAwayRedrawMs_ = 0;
   BunnySettings settings_;
   BunnySound sound_;
+  PetNeedAlerts alerts_;
   bool idleActive_ = false;
   bool talkActive_ = false;
   unsigned long talkUntilMs_ = 0;

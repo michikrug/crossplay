@@ -10,6 +10,6 @@ BUILD_DIR="${TMPDIR:-/tmp}/$(basename "${CXX:-c++}")-bunnypet-tests-$(cd ../.. &
 mkdir -p "$BUILD_DIR"
 SRC=../../src/apps_local
 "${CXX:-c++}" -std=c++17 -Wall -Wextra -Werror -O2 \
-  $SRC/bunny/PetCore.cpp $SRC/bunny/PetSave.cpp $SRC/ClockFloor.cpp test_bunnypet.cpp \
+  $SRC/bunny/PetCore.cpp $SRC/bunny/PetDialogue.cpp $SRC/bunny/PetSave.cpp $SRC/ClockFloor.cpp test_bunnypet.cpp \
   -o "$BUILD_DIR/test_bunnypet"
 "$BUILD_DIR/test_bunnypet"

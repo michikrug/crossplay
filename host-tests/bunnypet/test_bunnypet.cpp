@@ -7,13 +7,16 @@
 //  - the offline gap is bounded, so a month away costs 14 days, not a dead pet;
 //  - a damaged save slot never loses the pet while the other slot is intact.
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <set>
 #include <string>
 
 #include "../../src/apps_local/ClockFloor.h"
 #include "../../src/apps_local/bunny/PetArt.h"
 #include "../../src/apps_local/bunny/PetCore.h"
+#include "../../src/apps_local/bunny/PetDialogue.h"
 #include "../../src/apps_local/bunny/PetLifecycle.h"
 #include "../../src/apps_local/bunny/PetSave.h"
 #include "../../src/apps_local/bunny/PetTime.h"
@@ -434,9 +437,85 @@ void testLifecycleStep() {
   check(petLifecycleStep(adult, profile()) == PetStep::None, "an adult has nothing more to become");
 }
 
+void testDialogueTable() {
+  size_t count = 0;
+  const PetDialogueEntry* entries = pet_dialogue_entries(count);
+  std::set<uint16_t> ids;
+  size_t longest = 0;
+  for (size_t i = 0; i < count; ++i) {
+    ids.insert(entries[i].id);
+    longest = std::max(longest, std::strlen(entries[i].text));
+  }
+  check(count > 0 && ids.size() == count, "every line has its own id, which the recent-history relies on");
+  // The bubble holds two lines of about 20 characters.
+  check(longest <= 32, "no line is too long for the speech bubble");
+}
+
+void testDialoguePick() {
+  const PetDialogueContext contexts[] = {PetDialogueContext::Idle,
+                                         PetDialogueContext::Hungry,
+                                         PetDialogueContext::Sad,
+                                         PetDialogueContext::Tired,
+                                         PetDialogueContext::Feed,
+                                         PetDialogueContext::Pet,
+                                         PetDialogueContext::Play,
+                                         PetDialogueContext::Sleep,
+                                         PetDialogueContext::Talk,
+                                         PetDialogueContext::EvolutionReady,
+                                         PetDialogueContext::EvolutionComplete};
+  const PetLifeStage stages[] = {PetLifeStage::Hatchling, PetLifeStage::Child, PetLifeStage::Youth,
+                                 PetLifeStage::Adult};
+  bool always = true;
+  for (const auto stage : stages) {
+    for (const auto context : contexts) {
+      PetCoreState s = {};
+      s.stage = stage;
+      always = always && pet_dialogue_pick(s, context, 7) != nullptr;
+    }
+  }
+  check(always, "every stage has something to say in every situation");
+
+  PetCoreState s = {};
+  const PetDialogueEntry* feed = pet_dialogue_pick(s, PetDialogueContext::Feed, 0);
+  check(feed != nullptr && feed->context == PetDialogueContext::Feed, "feeding is answered with a feeding line");
+
+  PetCoreState child = {};
+  child.stage = PetLifeStage::Child;
+  child.bond = 80;
+  const PetDialogueEntry* talk = pet_dialogue_pick(child, PetDialogueContext::Talk, 3);
+  check(talk != nullptr && child.bond >= talk->minimum_bond && child.bond <= talk->maximum_bond &&
+            child.stage >= talk->minimum_stage && child.stage <= talk->maximum_stage,
+        "a line is only used at a bond and stage it was written for");
+
+  PetCoreState quiet = {};
+  std::set<uint16_t> seen;
+  for (uint32_t i = 0; i < 5; ++i) seen.insert(pet_dialogue_pick(quiet, PetDialogueContext::Idle, 0)->id);
+  check(seen.size() == 5,
+        "the same roll five times still gives five different lines: no repeats until the history is used up");
+}
+
+void testDialogueContext() {
+  PetCoreState s = {};
+  check(pet_dialogue_context_for_state(s) == PetDialogueContext::Idle, "a content pet chatters idly");
+  s.needs.food = 10;
+  check(pet_dialogue_context_for_state(s) == PetDialogueContext::Hungry, "a hungry one asks for food");
+  s.needs.food = 80;
+  s.needs.energy = 20;
+  check(pet_dialogue_context_for_state(s) == PetDialogueContext::Tired, "a tired one says so");
+  s.needs.energy = 80;
+  s.needs.joy = 20;
+  check(pet_dialogue_context_for_state(s) == PetDialogueContext::Sad, "an unhappy one is sad");
+  s.needs.joy = 80;
+  s.activity = PetActivity::Sleeping;
+  check(pet_dialogue_context_for_state(s) == PetDialogueContext::Sleep, "and a sleeping one dreams");
+}
+
 }  // namespace
 
 int main() {
+  testDialogueTable();
+  testDialoguePick();
+  testDialogueContext();
   testEggHatches();
   testEggArtExists();
   testLifecycleStep();

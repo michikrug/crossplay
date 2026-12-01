@@ -4,6 +4,7 @@
 #include <GfxRenderer.h>
 #include <Logging.h>
 #include <Memory.h>
+#include <esp_random.h>
 
 #include <algorithm>
 #include <cctype>
@@ -104,7 +105,13 @@ void BunnyActivity::showHome() {
   screen_ = Screen::Home;
   pose_ = PetPose::Idle;
   artOk_ = loadHomeArt();
+  say(pet_dialogue_context_for_state(pet_));
   requestUpdate();
+}
+
+void BunnyActivity::say(const PetDialogueContext context) {
+  const PetDialogueEntry* entry = pet_dialogue_pick(pet_, context, esp_random());
+  message_ = entry ? entry->text : nullptr;
 }
 
 void BunnyActivity::onEnter() {
@@ -150,18 +157,22 @@ int BunnyActivity::bodyTop() const {
   return metrics.topPadding + metrics.headerHeight + metrics.verticalSpacing;
 }
 
-int BunnyActivity::roomY() const { return bodyTop() + 96; }
+// Room sits below the speech bubble, which overlaps its top band.
+int BunnyActivity::roomY() const { return bodyTop() + 120; }
 
 int BunnyActivity::actionBarY() const { return roomY() + room_.height() + 12; }
 
 void BunnyActivity::care(const int cell) {
   static constexpr PetCoreAction kActions[] = {PetCoreAction::Feed, PetCoreAction::Pet, PetCoreAction::Play};
   static constexpr PetPose kPoses[] = {PetPose::Feed, PetPose::Pet, PetPose::Play};
+  static constexpr PetDialogueContext kContexts[] = {PetDialogueContext::Feed, PetDialogueContext::Pet,
+                                                     PetDialogueContext::Play};
   // Time first, so the action lands on a pet that is current rather than on stale needs.
   advance(false);
   pet_core_apply_action(pet_, kActions[cell], pet_core_production_profile());
   persist();
   pose_ = kPoses[cell];
+  say(kContexts[cell]);
   untilMs_ = millis() + kPoseMs;
   if (loadRabbit()) requestUpdate();
 }
@@ -236,6 +247,7 @@ void BunnyActivity::loop() {
       if (pose_ != PetPose::Idle && due(untilMs_)) {
         pose_ = PetPose::Idle;
         pet_.activity = PetActivity::Idle;
+        say(pet_dialogue_context_for_state(pet_));
         if (loadRabbit()) requestUpdate();
         // Care just paid out growth: this is when a stage can become due.
         checkLifecycle();
@@ -324,10 +336,40 @@ void BunnyActivity::drawRoomAndRabbit(const int roomTop) const {
   rabbit_.draw(renderer, rx, ry);
 }
 
+// A white speech bubble with chamfered corners and a tail toward the rabbit, drawn
+// over the top of the room. Bunny's shape.
+void BunnyActivity::drawBubble(const int y) const {
+  if (message_ == nullptr) return;
+  constexpr int kWidth = 290;
+  constexpr int kHeight = 72;
+  constexpr int kCorner = 10;
+  constexpr int kTailLeft = 132;
+  constexpr int kTailRight = 158;
+  const int x = (renderer.getScreenWidth() - kWidth) / 2;
+  const int b = y + kHeight;
+
+  renderer.fillRect(x, y, kWidth, kHeight, false);
+  renderer.drawLine(x + kCorner, y, x + kWidth - kCorner, y);
+  renderer.drawLine(x, y + kCorner, x, b - kCorner);
+  renderer.drawLine(x + kWidth, y + kCorner, x + kWidth, b - kCorner);
+  renderer.drawLine(x + kCorner, b, x + kTailLeft, b);
+  renderer.drawLine(x + kTailRight, b, x + kWidth - kCorner, b);
+  renderer.drawLine(x, y + kCorner, x + kCorner, y);
+  renderer.drawLine(x + kWidth - kCorner, y, x + kWidth, y + kCorner);
+  renderer.drawLine(x, b - kCorner, x + kCorner, b);
+  renderer.drawLine(x + kWidth, b - kCorner, x + kWidth - kCorner, b);
+  renderer.drawLine(x + kTailLeft, b, x + (kTailLeft + kTailRight) / 2, b + 20);
+  renderer.drawLine(x + (kTailLeft + kTailRight) / 2, b + 20, x + kTailRight, b);
+
+  UITheme::drawCenteredWrappedText(renderer, Rect{x + 10, y + 6, kWidth - 20, kHeight - 12}, UI_10_FONT_ID, message_,
+                                   2);
+}
+
 void BunnyActivity::renderHome() {
   const int sw = renderer.getScreenWidth();
   drawStats(bodyTop());
   drawRoomAndRabbit(roomY());
+  drawBubble(bodyTop() + 84);
   const int barY = actionBarY();
   drawActionBar(barY);
 

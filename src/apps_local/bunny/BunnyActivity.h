@@ -12,6 +12,7 @@
 #include "BunnyArt.h"
 #include "PetArt.h"
 #include "PetCore.h"
+#include "PetDialogue.h"
 #include "PetStore.h"
 
 class BunnyActivity final : public Activity {
@@ -52,6 +53,8 @@ class BunnyActivity final : public Activity {
   int roomY() const;
   int actionBarY() const;
 
+  // Picks a line for the situation into message_ (a string in the dialogue table).
+  void say(PetDialogueContext context);
   void care(int cell);
   void tapEgg();
   void chooseTapped(int y);
@@ -63,6 +66,7 @@ class BunnyActivity final : public Activity {
   void renderEgg();
   void renderChoose();
   void renderEvolved();
+  void drawBubble(int y) const;
   void drawStats(int y) const;
   void drawActionBar(int y) const;
   void drawRoomAndRabbit(int roomTop) const;
@@ -73,6 +77,7 @@ class BunnyActivity final : public Activity {
   bool artOk_ = false;
   Screen screen_ = Screen::Home;
   PetPose pose_ = PetPose::Idle;
+  const char* message_ = nullptr;
   uint8_t eggTaps_ = 0;
   unsigned long untilMs_ = 0;  // when the timed pose or screen ends
 };

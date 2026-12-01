@@ -735,9 +735,76 @@ void testHomeLines() {
   check(petHomeLine(y, profile(), 0) == nullptr, "and an adult has no growth hint");
 }
 
+bool lineIsInContext(const char* text, const PetDialogueContext context) {
+  size_t count = 0;
+  const PetDialogueEntry* entries = pet_dialogue_entries(count);
+  for (size_t i = 0; i < count; ++i) {
+    if (entries[i].context == context && std::strcmp(entries[i].text, text) == 0) return true;
+  }
+  return false;
+}
+
+void testTalkLine() {
+  PetCoreState hungry = {};
+  hungry.needs.food = 10;
+  const char* need = petTalkLine(hungry, 3);
+  check(lineIsInContext(need, PetDialogueContext::Hungry), "a hungry rabbit answers with a need first");
+
+  PetCoreState youth = {};
+  youth.stage = PetLifeStage::Youth;
+  youth.branch = PetPersonalityBranch::Foodie;
+  youth.bond = 50;
+  check(std::strcmp(petTalkLine(youth, 0), "WANT TO SHARE A SNACK?") == 0, "a youth speaks in its personality's voice");
+  youth.bond = 70;
+  check(std::strcmp(petTalkLine(youth, 0), "I SAVED MY FAVORITE SNACK FOR YOU.") == 0, "a closer one from love 70");
+
+  PetCoreState adult = {};
+  adult.stage = PetLifeStage::Adult;
+  adult.branch = PetPersonalityBranch::Active;
+  adult.bond = 69;
+  check(std::strcmp(petTalkLine(adult, 0), "I FOUND A NEW TRAIL FOR US.") == 0,
+        "an adult just under the close threshold");
+  adult.bond = 100;
+  check(std::strcmp(petTalkLine(adult, 0), "YOU'RE MY FAVORITE ADVENTURE PARTNER.") == 0, "and one at full love");
+
+  PetCoreState hatchling = {};
+  hatchling.bond = 20;
+  const char* chat = petTalkLine(hatchling, 1);
+  check(lineIsInContext(chat, PetDialogueContext::Talk), "a hatchling chats from the talking lines");
+
+  PetCoreState undecided = {};
+  undecided.stage = PetLifeStage::Youth;
+  check(petTalkLine(undecided, 0) != nullptr, "an undecided youth still has something to say");
+
+  bool fits = true;
+  for (const auto stage : {PetLifeStage::Hatchling, PetLifeStage::Child, PetLifeStage::Youth, PetLifeStage::Adult}) {
+    for (const auto branch :
+         {PetPersonalityBranch::Foodie, PetPersonalityBranch::Affectionate, PetPersonalityBranch::Active}) {
+      for (const uint8_t bond : {uint8_t{10}, uint8_t{50}, uint8_t{90}}) {
+        PetCoreState p = {};
+        p.stage = stage;
+        p.branch = branch;
+        p.bond = bond;
+        const char* line = petTalkLine(p, 5);
+        fits = fits && line != nullptr && std::strlen(line) <= 40;
+      }
+    }
+  }
+  check(fits, "every talk line exists and fits the speech bubble");
+
+  PetCoreState before = youth;
+  before.stage = PetLifeStage::Adult;
+  const PetCoreState snapshot = before;
+  petTalkLine(before, 2);
+  check(before.growth == snapshot.growth && before.bond == snapshot.bond && before.needs.food == snapshot.needs.food &&
+            before.needs.joy == snapshot.needs.joy && before.needs.energy == snapshot.needs.energy,
+        "talking changes no stats");
+}
+
 }  // namespace
 
 int main() {
+  testTalkLine();
   testHomeLines();
   testToneSequencer();
   testSettingsCodec();

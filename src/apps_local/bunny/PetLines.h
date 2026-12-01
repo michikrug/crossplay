@@ -11,6 +11,38 @@
 #include "PetDialogue.h"
 #include "PetLifecycle.h"
 
+// What the rabbit says when talked to, in Bunny's order: what it needs right now,
+// then, for a youth or adult, a line in its personality's voice (a closer one from
+// love 70), then conversation matched to love. Never nullptr. Talking changes no
+// stats; it only takes a line from the dialogue history.
+inline const char* petTalkLine(PetCoreState& pet, const uint32_t random) {
+  const PetDialogueContext context = pet_dialogue_context_for_state(pet);
+  if (context != PetDialogueContext::Idle) {
+    const PetDialogueEntry* entry = pet_dialogue_pick(pet, context, random);
+    return entry != nullptr ? entry->text : "I'M LISTENING.";
+  }
+
+  if (pet.stage == PetLifeStage::Youth || pet.stage == PetLifeStage::Adult) {
+    const bool adult = pet.stage == PetLifeStage::Adult;
+    const bool close = pet.bond >= 70U;
+    switch (pet.branch) {
+      case PetPersonalityBranch::Foodie:
+        return adult ? (close ? "YOU MADE EVERY SHARED MEAL SPECIAL." : "I LEARNED A NEW RECIPE FOR US.")
+                     : (close ? "I SAVED MY FAVORITE SNACK FOR YOU." : "WANT TO SHARE A SNACK?");
+      case PetPersonalityBranch::Affectionate:
+        return adult ? (close ? "WE GREW UP SIDE BY SIDE." : "THIS HOME FEELS WARM WITH YOU.")
+                     : (close ? "YOU'RE MY SAFEST PLACE." : "CAN I STAY CLOSE?");
+      case PetPersonalityBranch::Active:
+        return adult ? (close ? "YOU'RE MY FAVORITE ADVENTURE PARTNER." : "I FOUND A NEW TRAIL FOR US.")
+                     : (close ? "EVERY ADVENTURE IS BETTER WITH YOU." : "READY FOR OUR NEXT ADVENTURE?");
+      default:
+        break;
+    }
+  }
+  const PetDialogueEntry* entry = pet_dialogue_pick(pet, PetDialogueContext::Talk, random);
+  return entry != nullptr ? entry->text : "I'M LISTENING.";
+}
+
 // nullptr when none applies, and the caller falls back to pet_dialogue_pick().
 inline const char* petHomeLine(const PetCoreState& pet, const PetCoreProfile& profile, const uint32_t random) {
   if (petMustRest(pet)) return "TAP ME TO TUCK ME IN.";

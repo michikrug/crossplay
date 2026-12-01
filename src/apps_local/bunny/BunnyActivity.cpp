@@ -32,6 +32,8 @@ constexpr unsigned long kEvolvedMs = 2600;
 constexpr uint8_t kHatchTaps = 3;
 // How long an idle action's frame shows before the rabbit settles again.
 constexpr unsigned long kIdleMs = 1800;
+// How long a line from TALK stays in the bubble.
+constexpr unsigned long kTalkMs = 4000;
 // Sleep refreshes once a minute, which is how fast energy comes back (6 a minute).
 constexpr unsigned long kSleepTickMs = 60000;
 
@@ -113,7 +115,7 @@ bool BunnyActivity::loadRabbit() {
 
 bool BunnyActivity::loadHomeArt() {
   nest_ = {};
-  return room_.load("room") && loadRabbit() && feedIcon_.load("feed_icon") && petIcon_.load("pet_icon") &&
+  return room_.load("room") && loadRabbit() && feedIcon_.load("feed_icon") && talkIcon_.load("talk_icon") &&
          playIcon_.load("play_icon") && loveIcon_.load("love_icon");
 }
 
@@ -130,6 +132,7 @@ void BunnyActivity::showHome() {
   screen_ = Screen::Home;
   pose_ = PetPose::Idle;
   idleActive_ = false;
+  talkActive_ = false;
   nextIdleMs_ = millis() + pet_idle_next_delay_ms(esp_random());
   artOk_ = loadHomeArt();
   sayHome();
@@ -197,7 +200,7 @@ void BunnyActivity::onExit() {
   rabbit_ = {};
   rabbitMask_ = {};
   feedIcon_ = {};
-  petIcon_ = {};
+  talkIcon_ = {};
   playIcon_ = {};
   loveIcon_ = {};
   Activity::onExit();
@@ -235,6 +238,40 @@ void BunnyActivity::rest() {
   }
 }
 
+int BunnyActivity::rabbitX() const { return (renderer.getScreenWidth() - rabbit_.width()) / 2; }
+
+int BunnyActivity::rabbitY(const int roomTop) const { return roomTop + 185 - rabbit_.height() / 2; }
+
+bool BunnyActivity::onRabbit(const int x, const int y) const {
+  const int left = rabbitX();
+  const int top = rabbitY(roomY());
+  return rabbit_.loaded() && x >= left && x < left + rabbit_.width() && y >= top && y < top + rabbit_.height();
+}
+
+void BunnyActivity::talk() {
+  advance(false);
+  message_ = petTalkLine(pet_, esp_random());
+  // The same order as the line: a need first, otherwise the voice follows how close it is to you.
+  const PetDialogueContext context = pet_dialogue_context_for_state(pet_);
+  if (context == PetDialogueContext::Hungry) {
+    sound_.play(BunnySoundId::Hungry);
+  } else if (context == PetDialogueContext::Tired) {
+    sound_.play(BunnySoundId::Tired);
+  } else {
+    sound_.play(pet_.bond >= 70   ? BunnySoundId::VoiceClose
+                : pet_.bond >= 35 ? BunnySoundId::VoiceWarm
+                                  : BunnySoundId::VoiceShy);
+  }
+  talkActive_ = true;
+  talkUntilMs_ = millis() + kTalkMs;
+  // Hold the idle animation back, or it would replace the line.
+  nextIdleMs_ = talkUntilMs_ + pet_idle_next_delay_ms(esp_random());
+  const bool wasIdleFrame = idleActive_;
+  idleActive_ = false;
+  if (wasIdleFrame) loadRabbit();
+  requestUpdate();
+}
+
 void BunnyActivity::care(const int cell) {
   static constexpr PetCoreAction kActions[] = {PetCoreAction::Feed, PetCoreAction::Pet, PetCoreAction::Play};
   static constexpr PetPose kPoses[] = {PetPose::Feed, PetPose::Pet, PetPose::Play};
@@ -246,6 +283,7 @@ void BunnyActivity::care(const int cell) {
   persist();
   pose_ = kPoses[cell];
   idleActive_ = false;
+  talkActive_ = false;
   say(kContexts[cell]);
   if (cell == 0) {
     sound_.play(BunnySoundId::Eat);
@@ -409,7 +447,15 @@ void BunnyActivity::loop() {
         // Care just paid out growth: this is when a stage can become due.
         checkLifecycle();
       } else if (pose_ == PetPose::Idle && !tapped) {
-        if (settings_.animation) runIdleAnimation();
+        if (talkActive_) {
+          if (due(talkUntilMs_)) {
+            talkActive_ = false;
+            sayHome();
+            requestUpdate();
+          }
+        } else if (settings_.animation) {
+          runIdleAnimation();
+        }
       } else if (pose_ == PetPose::Idle && tapped) {
         const int row = energyRowY();
         const bool onEnergy = tapX > renderer.getScreenWidth() / 2 && tapY >= row - 8 &&
@@ -422,10 +468,20 @@ void BunnyActivity::loop() {
           if (!left || sound_.available()) toggleSwitch(left);
         } else if (tapY >= actionBarY() && tapY < actionBarY() + 142) {
           // An exhausted pet cannot be fed or played with; the same tap puts it to bed.
+          const int cell = std::clamp(tapX * 3 / renderer.getScreenWidth(), 0, 2);
+          if (petMustRest(pet_)) {
+            rest();
+          } else if (cell == 1) {
+            talk();
+          } else {
+            care(cell);
+          }
+        } else if (onRabbit(tapX, tapY)) {
+          // Same for the rabbit itself: "tap me to tuck me in" is addressed to it.
           if (petMustRest(pet_)) {
             rest();
           } else {
-            care(std::clamp(tapX * 3 / renderer.getScreenWidth(), 0, 2));
+            care(1);
           }
         }
       }
@@ -484,8 +540,8 @@ void BunnyActivity::drawStats(const int y) const {
 void BunnyActivity::drawActionBar(const int y) const {
   const int sw = renderer.getScreenWidth();
   const int cell = sw / 3;
-  const BunnyArt* icons[] = {&feedIcon_, &petIcon_, &playIcon_};
-  const char* labels[] = {"FEED", "PET", "PLAY"};
+  const BunnyArt* icons[] = {&feedIcon_, &talkIcon_, &playIcon_};
+  const char* labels[] = {"FEED", "TALK", "PLAY"};
 
   renderer.fillRect(14, y, sw - 28, 3);
   for (int i = 0; i < 3; ++i) {
@@ -504,8 +560,8 @@ void BunnyActivity::drawActionBar(const int y) const {
 void BunnyActivity::drawRoomAndRabbit(const int roomTop) const {
   const int sw = renderer.getScreenWidth();
   room_.draw(renderer, (sw - room_.width()) / 2, roomTop);
-  const int rx = (sw - rabbit_.width()) / 2;
-  const int ry = roomTop + 185 - rabbit_.height() / 2;
+  const int rx = rabbitX();
+  const int ry = rabbitY(roomTop);
   rabbitMask_.draw(renderer, rx, ry, false);
   rabbit_.draw(renderer, rx, ry);
 }

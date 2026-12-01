@@ -2,7 +2,19 @@
 
 #include "ToneSequencer.h"
 
-enum class BunnySoundId : uint8_t { Hatch, Eat, CooShy, CooWarm, Play, PlayTired, Hungry, Tired };
+enum class BunnySoundId : uint8_t {
+  Hatch,
+  Eat,
+  CooShy,
+  CooWarm,
+  Play,
+  PlayTired,
+  Hungry,
+  Tired,
+  VoiceShy,
+  VoiceWarm,
+  VoiceClose
+};
 
 // The rabbit's voice on the board's passive buzzer. Off unless enabled, and a
 // silent no-op on boards without one (the SDK links stub bodies there, and the

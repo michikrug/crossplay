@@ -65,7 +65,12 @@ class BunnyActivity final : public Activity {
   bool loadSleepArt();
   int energyRowY() const;
   int wakeButtonY() const;
+  // Tapping the rabbit pets it; the TALK button makes it speak and changes no stats.
   void care(int cell);
+  void talk();
+  int rabbitX() const;
+  int rabbitY(int roomTop) const;
+  bool onRabbit(int x, int y) const;
   // A short blink, ear twitch, look around or stretch now and then, while idle.
   void runIdleAnimation();
   int switchRowY() const;
@@ -88,7 +93,7 @@ class BunnyActivity final : public Activity {
 
   PetCoreState pet_;
   PetStore store_;
-  BunnyArt room_, nest_, rabbit_, rabbitMask_, feedIcon_, petIcon_, playIcon_, loveIcon_;
+  BunnyArt room_, nest_, rabbit_, rabbitMask_, feedIcon_, talkIcon_, playIcon_, loveIcon_;
   bool artOk_ = false;
   Screen screen_ = Screen::Home;
   PetPose pose_ = PetPose::Idle;
@@ -97,6 +102,8 @@ class BunnyActivity final : public Activity {
   BunnySettings settings_;
   BunnySound sound_;
   bool idleActive_ = false;
+  bool talkActive_ = false;
+  unsigned long talkUntilMs_ = 0;
   PetIdleFrame idleFrame_ = PetIdleFrame::Normal;
   PetIdleAction lastIdle_[2] = {PetIdleAction::None, PetIdleAction::None};
   unsigned long nextIdleMs_ = 0;

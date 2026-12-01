@@ -21,6 +21,9 @@ constexpr ToneNote kPlay[] = {{988, 50, 30}, {1319, 55, 30}, {1568, 70, 30}, {13
 constexpr ToneNote kPlayTired[] = {{988, 65, 40}, {784, 90, 45}, {659, 130, 0}};
 constexpr ToneNote kHungry[] = {{784, 90, 55}, {988, 70, 45}, {784, 120, 0}};
 constexpr ToneNote kTired[] = {{784, 100, 55}, {659, 150, 0}};
+constexpr ToneNote kVoiceShy[] = {{1175, 55, 35}, {1319, 75, 0}};
+constexpr ToneNote kVoiceWarm[] = {{988, 55, 30}, {1175, 65, 30}, {1319, 90, 0}};
+constexpr ToneNote kVoiceClose[] = {{988, 55, 30}, {1319, 65, 30}, {1568, 95, 0}};
 
 #ifdef BUNNY_HAS_BUZZER
 Buzzer buzzer;
@@ -68,6 +71,15 @@ void BunnySound::play(const BunnySoundId id) {
       break;
     case BunnySoundId::Tired:
       sequencer_.play(kTired, sizeof(kTired) / sizeof(kTired[0]), millis());
+      break;
+    case BunnySoundId::VoiceShy:
+      sequencer_.play(kVoiceShy, sizeof(kVoiceShy) / sizeof(kVoiceShy[0]), millis());
+      break;
+    case BunnySoundId::VoiceWarm:
+      sequencer_.play(kVoiceWarm, sizeof(kVoiceWarm) / sizeof(kVoiceWarm[0]), millis());
+      break;
+    case BunnySoundId::VoiceClose:
+      sequencer_.play(kVoiceClose, sizeof(kVoiceClose) / sizeof(kVoiceClose[0]), millis());
       break;
   }
 }

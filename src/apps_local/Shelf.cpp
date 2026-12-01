@@ -13,6 +13,7 @@
 #include "ShelfHidden.h"
 #include "ShelfState.h"
 #include "battleship/BattleshipActivity.h"
+#include "bunny/BunnyActivity.h"
 #include "calculator/CalculatorActivity.h"
 #include "checkers/CheckersActivity.h"
 #include "chess/ChessActivity.h"
@@ -101,6 +102,9 @@ constexpr shelf::Item kApps[] = {
     {"WEATHER", &icon_weather_32, &WeatherActivity::create},
     // Card #762. Appended, for the same reason RSS was.
     {"READING STATS", &icon_readingstats_32, &ReadingStatsActivity::create},
+    // Appended so no row above it moves. Icon borrowed from Wallpapers until a
+    // rabbit mark is generated (tools_local/toybox/icons.txt).
+    {"BUNNY", &icon_wallpapers_32, &BunnyActivity::create},
 };
 
 // The two rows Home grows, in reading order. Titles are Title Case because

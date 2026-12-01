@@ -1,0 +1,26 @@
+#pragma once
+
+#include <cstdint>
+#include <memory>
+
+class GfxRenderer;
+
+// One 1-bit bitmap read from /.crosspoint/bunny/<name>.bin, written by
+// tools_local/bunny/convert_assets.py. Heap-held only while the object lives, so
+// a screen loads what it shows in onEnter() and drops it in onExit().
+class BunnyArt {
+ public:
+  bool load(const char* name);
+  bool loaded() const { return bits_ != nullptr; }
+  int width() const { return w_; }
+  int height() const { return h_; }
+
+  // Paints only the set bits, so unset pixels stay transparent. `black` false
+  // paints them white: that is how a *_mask asset cuts a rabbit out of the room.
+  void draw(const GfxRenderer& renderer, int x, int y, bool black = true) const;
+
+ private:
+  uint16_t w_ = 0;
+  uint16_t h_ = 0;
+  std::unique_ptr<uint8_t[]> bits_;
+};

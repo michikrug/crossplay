@@ -510,9 +510,41 @@ void testDialogueContext() {
   check(pet_dialogue_context_for_state(s) == PetDialogueContext::Sleep, "and a sleeping one dreams");
 }
 
+void testSleep() {
+  PetCoreState s = {};
+  s.needs.energy = 0;
+  check(petMustRest(s), "no energy at all means it must rest");
+  s.needs.energy = 5;
+  check(!petMustRest(s) && petIsLowOnEnergy(s), "a little left is low, not forced");
+  s.needs.energy = 50;
+  check(!petIsLowOnEnergy(s), "half is fine");
+
+  s.needs.energy = 0;
+  pet_core_apply_action_for_day(s, PetCoreAction::Rest, profile(), kDay);
+  check(s.activity == PetActivity::Sleeping && !petMustRest(s), "resting puts it to bed");
+
+  pet_core_advance_minutes(s, 10, profile(), false);
+  check(s.needs.energy == 60 && !petWakeIfRested(s), "ten minutes of sleep give 60 energy and it stays asleep");
+  pet_core_advance_minutes(s, 7, profile(), false);
+  check(s.needs.energy == 100 && petWakeIfRested(s) && s.activity == PetActivity::Idle, "full energy wakes it up");
+  check(!petWakeIfRested(s), "and only once");
+
+  PetCoreState egg = petNewEgg();
+  egg.needs.energy = 0;
+  check(!petMustRest(egg) && !petIsLowOnEnergy(egg), "an egg never needs to rest");
+
+  // Closing the app asleep and reopening it hours later: the gap restores energy.
+  PetCoreState away = {};
+  away.needs.energy = 20;
+  away.activity = PetActivity::Sleeping;
+  pet_core_advance_minutes(away, 4 * 60, profile(), true);
+  check(away.needs.energy == 100 && petWakeIfRested(away), "an offline sleep is counted, and ends rested");
+}
+
 }  // namespace
 
 int main() {
+  testSleep();
   testDialogueTable();
   testDialoguePick();
   testDialogueContext();

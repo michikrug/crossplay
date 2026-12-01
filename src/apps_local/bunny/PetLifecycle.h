@@ -42,3 +42,21 @@ inline PetStep petLifecycleStep(PetCoreState& pet, const PetCoreProfile& profile
   pet.evolution_ready = pet_core_can_evolve(pet, profile);
   return pet.evolution_ready ? PetStep::Evolve : PetStep::None;
 }
+
+// Awake with nothing left: care is refused until it has slept.
+inline bool petMustRest(const PetCoreState& pet) {
+  return pet.stage != PetLifeStage::Egg && pet.activity != PetActivity::Sleeping && pet.needs.energy == 0U;
+}
+
+// Low enough that a nap is worth offering, but not yet forced.
+inline bool petIsLowOnEnergy(const PetCoreState& pet) {
+  return pet.stage != PetLifeStage::Egg && pet.activity != PetActivity::Sleeping && pet.needs.energy > 0U &&
+         pet.needs.energy < 10U;
+}
+
+// A sleeper whose energy is full wakes itself. True when it did.
+inline bool petWakeIfRested(PetCoreState& pet) {
+  if (pet.activity != PetActivity::Sleeping || pet.needs.energy < 100U) return false;
+  pet.activity = PetActivity::Idle;
+  return true;
+}

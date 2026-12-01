@@ -34,6 +34,7 @@ class BunnyActivity final : public Activity {
     Hatched,  // the open egg, for a moment
     Choose,   // which path the rabbit takes into youth
     Evolved,  // the new stage, for a moment
+    Sleep,    // resting; energy comes back by the minute
   };
 
   // Brings the pet up to `now`. `offline` marks the gap since the app was last
@@ -55,6 +56,12 @@ class BunnyActivity final : public Activity {
 
   // Picks a line for the situation into message_ (a string in the dialogue table).
   void say(PetDialogueContext context);
+  // Toggles sleep. Going to bed shows the sleep screen; waking shows home.
+  void rest();
+  void sayHome();
+  bool loadSleepArt();
+  int energyRowY() const;
+  int wakeButtonY() const;
   void care(int cell);
   void tapEgg();
   void chooseTapped(int y);
@@ -66,6 +73,7 @@ class BunnyActivity final : public Activity {
   void renderEgg();
   void renderChoose();
   void renderEvolved();
+  void renderSleep();
   void drawBubble(int y) const;
   void drawStats(int y) const;
   void drawActionBar(int y) const;
@@ -78,6 +86,7 @@ class BunnyActivity final : public Activity {
   Screen screen_ = Screen::Home;
   PetPose pose_ = PetPose::Idle;
   const char* message_ = nullptr;
+  bool sleepFrame_ = false;
   uint8_t eggTaps_ = 0;
   unsigned long untilMs_ = 0;  // when the timed pose or screen ends
 };

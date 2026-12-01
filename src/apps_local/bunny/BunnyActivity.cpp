@@ -29,6 +29,8 @@ constexpr unsigned long kPoseMs = 1500;
 constexpr unsigned long kHatchedMs = 2400;
 constexpr unsigned long kEvolvedMs = 2600;
 constexpr uint8_t kHatchTaps = 3;
+// Sleep refreshes once a minute, which is how fast energy comes back (6 a minute).
+constexpr unsigned long kSleepTickMs = 60000;
 
 // The three paths a child can take into youth; Bunny's wording.
 struct Path {
@@ -105,8 +107,18 @@ void BunnyActivity::showHome() {
   screen_ = Screen::Home;
   pose_ = PetPose::Idle;
   artOk_ = loadHomeArt();
-  say(pet_dialogue_context_for_state(pet_));
+  sayHome();
   requestUpdate();
+}
+
+void BunnyActivity::sayHome() {
+  if (petMustRest(pet_)) {
+    message_ = "TAP ME TO TUCK ME IN.";
+  } else if (petIsLowOnEnergy(pet_)) {
+    message_ = "I'M LOW ON ENERGY. MAY I REST?";
+  } else {
+    say(pet_dialogue_context_for_state(pet_));
+  }
 }
 
 void BunnyActivity::say(const PetDialogueContext context) {
@@ -132,6 +144,13 @@ void BunnyActivity::onEnter() {
   if (pet_.stage == PetLifeStage::Egg) {
     screen_ = Screen::Egg;
     artOk_ = loadEggArt();
+    requestUpdate();
+    return;
+  }
+  if (pet_.activity == PetActivity::Sleeping && !petWakeIfRested(pet_)) {
+    screen_ = Screen::Sleep;
+    untilMs_ = millis() + kSleepTickMs;
+    artOk_ = loadSleepArt();
     requestUpdate();
     return;
   }
@@ -161,6 +180,28 @@ int BunnyActivity::bodyTop() const {
 int BunnyActivity::roomY() const { return bodyTop() + 120; }
 
 int BunnyActivity::actionBarY() const { return roomY() + room_.height() + 12; }
+
+bool BunnyActivity::loadSleepArt() { return nest_.load(sleepFrame_ ? "sleep_scene_b" : "sleep_scene_a"); }
+
+int BunnyActivity::energyRowY() const {
+  return bodyTop() + renderer.getLineHeight(UI_12_FONT_ID) + 4 + kSegmentHeight + 16;
+}
+
+int BunnyActivity::wakeButtonY() const { return bodyTop() + 110 + nest_.height() + 24; }
+
+void BunnyActivity::rest() {
+  advance(false);
+  pet_core_apply_action(pet_, PetCoreAction::Rest, pet_core_production_profile());
+  persist();
+  if (pet_.activity == PetActivity::Sleeping) {
+    screen_ = Screen::Sleep;
+    untilMs_ = millis() + kSleepTickMs;
+    artOk_ = loadSleepArt();
+    requestUpdate();
+  } else {
+    showHome();
+  }
+}
 
 void BunnyActivity::care(const int cell) {
   static constexpr PetCoreAction kActions[] = {PetCoreAction::Feed, PetCoreAction::Pet, PetCoreAction::Play};
@@ -242,17 +283,46 @@ void BunnyActivity::loop() {
     case Screen::Evolved:
       if (tapped || due(untilMs_)) showHome();
       break;
+    case Screen::Sleep:
+      if (!artOk_) break;
+      if (tapped && tapY >= wakeButtonY() && tapY < wakeButtonY() + 76) {
+        rest();
+      } else if (due(untilMs_)) {
+        advance(false);
+        if (petWakeIfRested(pet_)) {
+          persist();
+          showHome();
+        } else {
+          sleepFrame_ = !sleepFrame_;
+          untilMs_ = millis() + kSleepTickMs;
+          artOk_ = loadSleepArt();
+          requestUpdate();
+        }
+      }
+      break;
     case Screen::Home:
       if (!artOk_) break;
       if (pose_ != PetPose::Idle && due(untilMs_)) {
         pose_ = PetPose::Idle;
         pet_.activity = PetActivity::Idle;
-        say(pet_dialogue_context_for_state(pet_));
+        sayHome();
         if (loadRabbit()) requestUpdate();
         // Care just paid out growth: this is when a stage can become due.
         checkLifecycle();
-      } else if (pose_ == PetPose::Idle && tapped && tapY >= actionBarY()) {
-        care(std::clamp(tapX * 3 / renderer.getScreenWidth(), 0, 2));
+      } else if (pose_ == PetPose::Idle && tapped) {
+        const int row = energyRowY();
+        const bool onEnergy = tapX > renderer.getScreenWidth() / 2 && tapY >= row - 8 &&
+                              tapY < row + renderer.getLineHeight(UI_12_FONT_ID) + 8;
+        if (onEnergy && pet_.needs.energy < 100) {
+          rest();
+        } else if (tapY >= actionBarY()) {
+          // An exhausted pet cannot be fed or played with; the same tap puts it to bed.
+          if (petMustRest(pet_)) {
+            rest();
+          } else {
+            care(std::clamp(tapX * 3 / renderer.getScreenWidth(), 0, 2));
+          }
+        }
       }
       break;
   }
@@ -303,7 +373,13 @@ void BunnyActivity::drawStats(const int y) const {
   snprintf(text, sizeof(text), "FULLNESS %u", static_cast<unsigned>(pet_.needs.food));
   renderer.drawText(UI_12_FONT_ID, kMargin, row2, text);
   snprintf(text, sizeof(text), "ENERGY %u", static_cast<unsigned>(pet_.needs.energy));
-  renderer.drawText(UI_12_FONT_ID, sw - kMargin - renderer.getTextWidth(UI_12_FONT_ID, text), row2, text);
+  const int energyW = renderer.getTextWidth(UI_12_FONT_ID, text);
+  renderer.drawText(UI_12_FONT_ID, sw - kMargin - energyW, row2, text);
+  // Underlined while it can be tapped to put the rabbit to bed.
+  if (pet_.needs.energy < 100) {
+    const int lineY = row2 + renderer.getLineHeight(UI_12_FONT_ID);
+    renderer.drawLine(sw - kMargin - energyW, lineY, sw - kMargin, lineY);
+  }
 }
 
 // Feed, pet and play, three equal cells under a rule with dotted dividers.
@@ -452,6 +528,26 @@ void BunnyActivity::renderEvolved() {
   renderer.drawCenteredText(UI_10_FONT_ID, top + 60 + room_.height() + 64, "TAP TO CONTINUE");
 }
 
+void BunnyActivity::renderSleep() {
+  const int sw = renderer.getScreenWidth();
+  const int top = bodyTop();
+  renderer.drawCenteredText(UI_12_FONT_ID, top + 4, "SLEEPING PEACEFULLY");
+
+  char energy[24];
+  snprintf(energy, sizeof(energy), "ENERGY %u / 100", static_cast<unsigned>(pet_.needs.energy));
+  renderer.drawCenteredText(UI_10_FONT_ID, top + 40, energy);
+  renderer.drawRect(40, top + 70, sw - 80, 18);
+  const int fill = (sw - 86) * pet_.needs.energy / 100;
+  if (fill > 0) renderer.fillRect(43, top + 73, fill, 12);
+
+  nest_.draw(renderer, (sw - nest_.width()) / 2, top + 110);
+
+  const int y = wakeButtonY();
+  renderer.fillRect(35, y, sw - 70, 76);
+  renderer.drawCenteredText(UI_12_FONT_ID, y + (76 - renderer.getLineHeight(UI_12_FONT_ID)) / 2, "WAKE UP", false);
+  renderer.drawCenteredText(UI_10_FONT_ID, y + 92, "RESTORES 6% ENERGY PER MINUTE");
+}
+
 void BunnyActivity::render(RenderLock&&) {
   const auto& metrics = UITheme::getInstance().getMetrics();
   const int sw = renderer.getScreenWidth();
@@ -484,6 +580,9 @@ void BunnyActivity::render(RenderLock&&) {
       break;
     case Screen::Evolved:
       renderEvolved();
+      break;
+    case Screen::Sleep:
+      renderSleep();
       break;
   }
   renderer.displayBuffer();

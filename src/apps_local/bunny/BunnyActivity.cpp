@@ -156,9 +156,24 @@ void BunnyActivity::sayHome() {
   const char* line = petHomeLine(pet_, pet_core_production_profile(), esp_random());
   if (line != nullptr) {
     message_ = line;
-  } else {
-    say(pet_dialogue_context_for_state(pet_));
+    return;
   }
+  const PetDialogueContext context = pet_dialogue_context_for_state(pet_);
+  if (context == PetDialogueContext::Idle) {
+    // Everyday chatter, now and then about the time of day.
+    message_ = petIdleBubble(pet_, localHour(), esp_random());
+  } else {
+    say(context);
+  }
+}
+
+int BunnyActivity::localHour() const {
+  const time_t now = time(nullptr);
+  if (!clockfloor::trusted(static_cast<int64_t>(now))) return -1;
+  struct tm local = {};
+  // Local time under the TZ the device was set to, not the UTC the pet's days are counted in.
+  localtime_r(&now, &local);
+  return local.tm_hour;
 }
 
 void BunnyActivity::say(const PetDialogueContext context) {
@@ -201,6 +216,7 @@ void BunnyActivity::onEnter() {
   // Before the sleep check: a rabbit that is out, or just back, is not in its bed.
   if (reconcileOuting(true)) return;
   if (pet_.activity == PetActivity::Sleeping && !petWakeIfRested(pet_)) {
+    dream_ = petDreamLine(pet_, esp_random());
     screen_ = Screen::Sleep;
     untilMs_ = millis() + kSleepTickMs;
     artOk_ = loadSleepArt();
@@ -256,6 +272,7 @@ void BunnyActivity::rest() {
   sound_.play(petSoundFor(
       pet_, pet_.activity == PetActivity::Sleeping ? PetPerformance::FallingAsleep : PetPerformance::Waking, nullptr));
   if (pet_.activity == PetActivity::Sleeping) {
+    dream_ = petDreamLine(pet_, esp_random());
     screen_ = Screen::Sleep;
     untilMs_ = millis() + kSleepTickMs;
     artOk_ = loadSleepArt();
@@ -584,6 +601,8 @@ void BunnyActivity::loop() {
       if (!artOk_) break;
       if (pet_outing_update(outing_, millis())) {
         if (outing_.phase == PetOutingPhase::Away) beginAway();
+        // Home again: a line in the voice of the souvenir it brought.
+        if (outing_.phase == PetOutingPhase::Reunion) message_ = petHomecomingLine(pet_, esp_random());
         if (outing_.phase == PetOutingPhase::Home) {
           finishOuting();
         } else {
@@ -611,6 +630,7 @@ void BunnyActivity::loop() {
           showHome();
         } else {
           sleepFrame_ = !sleepFrame_;
+          dream_ = petDreamLine(pet_, esp_random());
           untilMs_ = millis() + kSleepTickMs;
           artOk_ = loadSleepArt();
           requestUpdate();
@@ -965,6 +985,7 @@ void BunnyActivity::renderOuting() {
       drawOutingCharacter(235, false, true, false);
       bunnyscene::sparkle(renderer, 75, roomTop + 119, 8);
       bunnyscene::sparkle(renderer, 402, roomTop + 98, 7);
+      drawBubble(bodyTop() + 84);
       break;
     case PetOutingPhase::Home:
     default:
@@ -1017,6 +1038,8 @@ void BunnyActivity::renderSleep() {
   renderer.fillRect(35, y, sw - 70, 76);
   renderer.drawCenteredText(UI_12_FONT_ID, y + (76 - renderer.getLineHeight(UI_12_FONT_ID)) / 2, "WAKE UP", false);
   renderer.drawCenteredText(UI_10_FONT_ID, y + 92, "RESTORES 6% ENERGY PER MINUTE");
+  // What it is dreaming, below the button.
+  if (dream_ != nullptr) renderer.drawCenteredText(UI_10_FONT_ID, y + 130, dream_);
 }
 
 void BunnyActivity::render(RenderLock&& lock) {

@@ -65,6 +65,8 @@ class BunnyActivity final : public Activity {
   // Toggles sleep. Going to bed shows the sleep screen; waking shows home.
   void rest();
   void sayHome();
+  // The local hour 0 to 23, or -1 if the clock was never set.
+  int localHour() const;
   bool loadSleepArt();
   int energyRowY() const;
   int wakeButtonY() const;
@@ -119,7 +121,9 @@ class BunnyActivity final : public Activity {
   Screen screen_ = Screen::Home;
   PetPose pose_ = PetPose::Idle;
   const char* message_ = nullptr;
-  const char* greeting_ = nullptr;  // shown once, on the first look of a new day
+  const char* greeting_ = nullptr;
+  const char* dream_ =
+      nullptr;  // what it dreams while asleep, changing each minute  // shown once, on the first look of a new day
   bool sleepFrame_ = false;
   PetCoreState oldPet_;  // the form before growing up, for the first evolution frame
   uint8_t evolutionFrame_ = 0;

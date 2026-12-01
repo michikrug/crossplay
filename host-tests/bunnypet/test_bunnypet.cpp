@@ -710,7 +710,7 @@ void testHomeLines() {
   bool all = true;
   for (const auto stage : {PetLifeStage::Youth, PetLifeStage::Adult}) {
     for (const auto branch : branches) {
-      for (uint32_t r = 0; r < 3; ++r) {
+      for (uint32_t r = 0; r < 9; r += 3) {  // a third of the rolls speak in character
         PetCoreState p = {};
         p.stage = stage;
         p.branch = branch;
@@ -724,7 +724,9 @@ void testHomeLines() {
   PetCoreState a = {};
   a.stage = PetLifeStage::Adult;
   a.branch = PetPersonalityBranch::Affectionate;
-  check(oneOf(petHomeLine(a, profile(), 4),
+  check(petHomeLine(a, profile(), 1) == nullptr && petHomeLine(a, profile(), 2) == nullptr,
+        "the other two rolls leave it to the everyday chatter");
+  check(oneOf(petHomeLine(a, profile(), 3),
               {"WE GREW UP SIDE BY SIDE.", "MY HEART IS ALWAYS WITH YOU.", "THERE'S ALWAYS ROOM FOR A HUG."}),
         "an affectionate adult speaks affectionately");
   a.needs.food = 10;
@@ -1239,9 +1241,200 @@ void testEvolutionText() {
         "and the three frames say different things");
 }
 
+bool stageIn(const PetLifeStage s, const PetLifeStage lo, const PetLifeStage hi) {
+  return static_cast<uint8_t>(s) >= static_cast<uint8_t>(lo) && static_cast<uint8_t>(s) <= static_cast<uint8_t>(hi);
+}
+
+// How many lines the table could give: the same filter as the picker, without the recent history.
+size_t poolSize(const PetDialogueContext ctx, const PetLifeStage stage, const uint8_t bond,
+                const PetPersonalityBranch branch) {
+  size_t n = 0;
+  size_t count = 0;
+  const PetDialogueEntry* e = pet_dialogue_entries(count);
+  for (size_t i = 0; i < count; ++i) {
+    if (e[i].context == ctx && stageIn(stage, e[i].minimum_stage, e[i].maximum_stage) && bond >= e[i].minimum_bond &&
+        bond <= e[i].maximum_bond && (e[i].branch == PetPersonalityBranch::Undecided || e[i].branch == branch)) {
+      ++n;
+    }
+  }
+  return n;
+}
+
+const PetDialogueEntry* entryFor(const char* text) {
+  size_t count = 0;
+  const PetDialogueEntry* e = pet_dialogue_entries(count);
+  for (size_t i = 0; i < count; ++i) {
+    if (std::strcmp(e[i].text, text) == 0) return &e[i];
+  }
+  return nullptr;
+}
+
+void testDialoguePoolFloors() {
+  const PetLifeStage stages[] = {PetLifeStage::Hatchling, PetLifeStage::Child, PetLifeStage::Youth,
+                                 PetLifeStage::Adult};
+  const PetPersonalityBranch none = PetPersonalityBranch::Undecided;
+  bool care = true;
+  bool talk = true;
+  bool idle = true;
+  bool sleep = true;
+  for (const auto stage : stages) {
+    care = care && poolSize(PetDialogueContext::Feed, stage, 50, none) >= 8 &&
+           poolSize(PetDialogueContext::Pet, stage, 50, none) >= 8 &&
+           poolSize(PetDialogueContext::Play, stage, 50, none) >= 8;
+    for (const uint8_t bond : {uint8_t{10}, uint8_t{50}, uint8_t{90}})
+      talk = talk && poolSize(PetDialogueContext::Talk, stage, bond, none) >= 14;
+    idle = idle && poolSize(PetDialogueContext::Idle, stage, 50, none) >= 22;
+    sleep = sleep && poolSize(PetDialogueContext::Sleep, stage, 50, none) >= 12;
+  }
+  check(care, "feeding, petting and playing each have at least 8 lines at every stage");
+  check(talk, "talking has at least 14 at every stage and love level, so five remembered lines never loop it");
+  check(idle, "idle chatter has at least 22");
+  check(sleep, "and dreams at least 12");
+  check(poolSize(PetDialogueContext::Feed, PetLifeStage::Adult, 50, PetPersonalityBranch::Foodie) >=
+            poolSize(PetDialogueContext::Feed, PetLifeStage::Adult, 50, none) + 5,
+        "a foodie adult has its own feeding lines on top");
+  check(poolSize(PetDialogueContext::Feed, PetLifeStage::Hatchling, 50, PetPersonalityBranch::Foodie) ==
+            poolSize(PetDialogueContext::Feed, PetLifeStage::Hatchling, 50, none),
+        "a hatchling has none, whatever branch it carries");
+  bool parts = true;
+  for (const auto ctx : {PetDialogueContext::Morning, PetDialogueContext::Afternoon, PetDialogueContext::Evening,
+                         PetDialogueContext::Night}) {
+    parts = parts && poolSize(ctx, PetLifeStage::Adult, 50, none) >= 5;
+  }
+  check(parts, "every part of the day has at least 5 lines");
+  check(
+      poolSize(PetDialogueContext::Homecoming, PetLifeStage::Child, 50, PetPersonalityBranch::Foodie) == 3 &&
+          poolSize(PetDialogueContext::Homecoming, PetLifeStage::Child, 50, PetPersonalityBranch::Affectionate) == 3 &&
+          poolSize(PetDialogueContext::Homecoming, PetLifeStage::Child, 50, PetPersonalityBranch::Active) == 3,
+      "each souvenir has three homecoming lines");
+}
+
+void testDialogueBranches() {
+  bool leaked = false;
+  for (const auto stage : {PetLifeStage::Hatchling, PetLifeStage::Child}) {
+    for (uint32_t r = 0; r < 200; ++r) {
+      PetCoreState s = {};
+      s.stage = stage;
+      for (const auto ctx : {PetDialogueContext::Feed, PetDialogueContext::Pet, PetDialogueContext::Play}) {
+        const PetDialogueEntry* e = pet_dialogue_pick(s, ctx, r);
+        leaked = leaked || (e != nullptr && e->branch != PetPersonalityBranch::Undecided);
+      }
+    }
+  }
+  check(!leaked, "a hatchling or child never gets a personality line");
+
+  bool wrong = false;
+  bool sawOwn = false;
+  for (uint32_t r = 0; r < 300; ++r) {
+    PetCoreState s = {};
+    s.stage = PetLifeStage::Adult;
+    s.branch = PetPersonalityBranch::Foodie;
+    const PetDialogueEntry* e = pet_dialogue_pick(s, PetDialogueContext::Pet, r);
+    wrong = wrong ||
+            (e != nullptr && e->branch != PetPersonalityBranch::Undecided && e->branch != PetPersonalityBranch::Foodie);
+    sawOwn = sawOwn || (e != nullptr && e->branch == PetPersonalityBranch::Foodie);
+  }
+  check(!wrong, "a foodie never says what an affectionate or active rabbit would");
+  check(sawOwn, "but does say its own");
+
+  PetCoreState s = {};
+  std::set<uint16_t> ids;
+  for (int i = 0; i < 6; ++i) ids.insert(pet_dialogue_pick(s, PetDialogueContext::Feed, 3)->id);
+  check(ids.size() == 6, "six feedings in a row give six different lines, not YUM YUM every time");
+}
+
+void testDayParts() {
+  check(petDayPart(-1) == PetDialogueContext::Idle && petDayPart(24) == PetDialogueContext::Idle,
+        "no known hour: no time of day");
+  check(petDayPart(4) == PetDialogueContext::Night && petDayPart(5) == PetDialogueContext::Morning,
+        "morning starts at 05:00");
+  check(petDayPart(11) == PetDialogueContext::Morning && petDayPart(12) == PetDialogueContext::Afternoon,
+        "afternoon at 12:00");
+  check(petDayPart(17) == PetDialogueContext::Afternoon && petDayPart(18) == PetDialogueContext::Evening,
+        "evening at 18:00");
+  check(petDayPart(22) == PetDialogueContext::Evening && petDayPart(23) == PetDialogueContext::Night &&
+            petDayPart(0) == PetDialogueContext::Night,
+        "night from 23:00");
+
+  bool never = true;
+  bool morning = false;
+  for (uint32_t r = 0; r < 200; ++r) {
+    PetCoreState s = {};
+    const char* noHour = petIdleBubble(s, -1, r);
+    never = never && noHour != nullptr && entryFor(noHour)->context == PetDialogueContext::Idle;
+    PetCoreState m = {};
+    const char* am = petIdleBubble(m, 9, r);
+    if (r % 4 == 0)
+      morning = morning || entryFor(am)->context == PetDialogueContext::Morning;
+    else
+      never = never && entryFor(am)->context == PetDialogueContext::Idle;
+  }
+  check(never, "without a clock it only ever makes everyday chatter, and at 09:00 three times in four");
+  check(morning, "and one time in four it talks about the morning");
+}
+
+void testDreamsAndHomecoming() {
+  PetCoreState s = {};
+  const char* dream = petDreamLine(s, 4);
+  check(dream != nullptr && entryFor(dream)->context == PetDialogueContext::Sleep, "dreams come from the sleep lines");
+
+  bool right = true;
+  for (const auto branch :
+       {PetPersonalityBranch::Foodie, PetPersonalityBranch::Affectionate, PetPersonalityBranch::Active}) {
+    for (uint32_t r = 0; r < 12; ++r) {
+      PetCoreState p = {};
+      p.stage = PetLifeStage::Adult;
+      p.branch = branch;
+      const char* line = petHomecomingLine(p, r);
+      right = right && line != nullptr && entryFor(line)->context == PetDialogueContext::Homecoming &&
+              entryFor(line)->branch == branch;
+    }
+  }
+  check(right, "a rabbit comes home speaking about its own souvenir");
+  bool child = true;
+  for (uint32_t r = 0; r < 12; ++r) {
+    PetCoreState p = {};
+    p.stage = PetLifeStage::Child;
+    const char* line = petHomecomingLine(p, r);
+    child = child && line != nullptr && entryFor(line)->branch == PetPersonalityBranch::Active;
+  }
+  check(child, "and a child with no personality yet, carrying the default souvenir, speaks as the active one");
+}
+
+void testTalkVariety() {
+  std::set<std::string> shy;
+  for (uint32_t r = 0; r < 600; ++r) {
+    PetCoreState s = {};
+    s.bond = 20;
+    shy.insert(petTalkLine(s, r));
+  }
+  check(shy.size() == poolSize(PetDialogueContext::Talk, PetLifeStage::Hatchling, 20, PetPersonalityBranch::Undecided),
+        "every talking line can come up: the choices do not correlate");
+
+  std::set<std::string> youth;
+  int own = 0;
+  for (uint32_t r = 0; r < 600; ++r) {
+    PetCoreState s = {};
+    s.stage = PetLifeStage::Youth;
+    s.branch = PetPersonalityBranch::Foodie;
+    s.bond = 20;
+    const char* line = petTalkLine(s, r);
+    youth.insert(line);
+    if (std::strcmp(line, "WANT TO SHARE A SNACK?") == 0) ++own;
+  }
+  check(own == 200, "a youth speaks in character exactly a third of the time");
+  check(youth.size() == poolSize(PetDialogueContext::Talk, PetLifeStage::Youth, 20, PetPersonalityBranch::Foodie) + 1,
+        "and otherwise draws on the whole pool");
+}
+
 }  // namespace
 
 int main() {
+  testDialoguePoolFloors();
+  testDialogueBranches();
+  testDayParts();
+  testDreamsAndHomecoming();
+  testTalkVariety();
   testEggTaps();
   testStreakMilestone();
   testEvolutionText();

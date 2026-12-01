@@ -1,6 +1,6 @@
 #include "PetDialogue.h"
 
-#include <array>
+#include <initializer_list>
 
 namespace {
 
@@ -83,6 +83,7 @@ constexpr PetDialogueEntry kEntries[] = {
      "I'LL ALWAYS HOP BACK TO YOU."},
     {1242U, PetDialogueContext::Talk, PetLifeStage::Child, PetLifeStage::Child, 70U, 100U,
      "YOU HELPED ME GROW THIS STRONG."},
+#include "PetDialogueLines.inc"
 };
 
 bool stage_in_range(PetLifeStage value, PetLifeStage minimum, PetLifeStage maximum) {
@@ -106,39 +107,51 @@ void remember(PetCoreState& state, uint16_t id) {
   state.recent_dialogue_ids[0] = id;
 }
 
-bool eligible(const PetDialogueEntry& entry, const PetCoreState& state, PetDialogueContext context, bool allow_recent) {
+bool eligible(const PetDialogueEntry& entry, const PetCoreState& state, PetDialogueContext context,
+              PetPersonalityBranch branch, bool allow_recent) {
   return entry.context == context && stage_in_range(state.stage, entry.minimum_stage, entry.maximum_stage) &&
          state.bond >= entry.minimum_bond && state.bond <= entry.maximum_bond &&
+         (entry.branch == PetPersonalityBranch::Undecided || entry.branch == branch) &&
          (allow_recent || !was_recent(state, entry.id));
 }
 
 }  // namespace
 
 const PetDialogueEntry* pet_dialogue_pick(PetCoreState& state, PetDialogueContext context, uint32_t random_value) {
+  return pet_dialogue_pick_as(state, context, random_value, state.branch);
+}
+
+// Counts the eligible lines, then walks to the one chosen, so the pick needs no array: the table
+// is a few hundred rows, and a local that size would be a stack cost on every tap.
+const PetDialogueEntry* pet_dialogue_pick_as(PetCoreState& state, PetDialogueContext context, uint32_t random_value,
+                                             PetPersonalityBranch branch) {
   constexpr size_t count = sizeof(kEntries) / sizeof(kEntries[0]);
   for (bool allow_recent : {false, true}) {
     for (bool stage_specific : {true, false}) {
-      std::array<size_t, count> matches = {};
       size_t match_count = 0U;
       for (size_t index = 0U; index < count; ++index) {
         const bool exact_stage =
             kEntries[index].minimum_stage == state.stage && kEntries[index].maximum_stage == state.stage;
-        if (exact_stage != stage_specific) {
-          continue;
-        }
-        if (eligible(kEntries[index], state, context, allow_recent)) {
-          matches[match_count++] = index;
+        if (exact_stage == stage_specific && eligible(kEntries[index], state, context, branch, allow_recent)) {
+          ++match_count;
         }
       }
-      if (match_count > 0U) {
-        const size_t selected = matches[random_value % match_count];
-        remember(state, kEntries[selected].id);
-        return &kEntries[selected];
+      if (match_count == 0U) continue;
+
+      size_t nth = random_value % match_count;
+      for (size_t index = 0U; index < count; ++index) {
+        const bool exact_stage =
+            kEntries[index].minimum_stage == state.stage && kEntries[index].maximum_stage == state.stage;
+        if (exact_stage != stage_specific || !eligible(kEntries[index], state, context, branch, allow_recent)) continue;
+        if (nth-- == 0U) {
+          remember(state, kEntries[index].id);
+          return &kEntries[index];
+        }
       }
     }
   }
   if (context != PetDialogueContext::Idle) {
-    return pet_dialogue_pick(state, PetDialogueContext::Idle, random_value);
+    return pet_dialogue_pick_as(state, PetDialogueContext::Idle, random_value, branch);
   }
   return nullptr;
 }

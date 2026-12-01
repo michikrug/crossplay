@@ -23,6 +23,12 @@ enum class PetDialogueContext : uint8_t {
   Clean,
   EvolutionReady,
   EvolutionComplete,
+  // Added for this port: lines by local time of day, and for coming home from an outing.
+  Morning,
+  Afternoon,
+  Evening,
+  Night,
+  Homecoming,
 };
 
 struct PetDialogueEntry {
@@ -33,10 +39,18 @@ struct PetDialogueEntry {
   uint8_t minimum_bond;
   uint8_t maximum_bond;
   const char* text;
+  // Undecided means any rabbit. A line with a branch is only for a youth or adult of that personality,
+  // and a Homecoming line is for the souvenir that personality brings.
+  PetPersonalityBranch branch = PetPersonalityBranch::Undecided;
 };
 
 // Chooses an eligible line and updates the five-entry recent history.
 const PetDialogueEntry* pet_dialogue_pick(PetCoreState& state, PetDialogueContext context, uint32_t random_value);
+
+// As above, but a line may be one for `branch` instead of the rabbit's own. For a homecoming,
+// where a child with no personality yet carries the default souvenir.
+const PetDialogueEntry* pet_dialogue_pick_as(PetCoreState& state, PetDialogueContext context, uint32_t random_value,
+                                             PetPersonalityBranch branch);
 
 // Derives the most relevant dialogue context from the current pet state.
 PetDialogueContext pet_dialogue_context_for_state(const PetCoreState& state);

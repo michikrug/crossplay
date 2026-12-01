@@ -24,6 +24,7 @@
 #include "../../src/apps_local/bunny/PetOuting.h"
 #include "../../src/apps_local/bunny/PetSave.h"
 #include "../../src/apps_local/bunny/PetSettings.h"
+#include "../../src/apps_local/bunny/PetText.h"
 #include "../../src/apps_local/bunny/PetTime.h"
 #include "../../src/apps_local/bunny/ToneSequencer.h"
 
@@ -961,9 +962,78 @@ void testOutingSession() {
         "a deadline across the millisecond wrap still comes on time");
 }
 
+void testStageLabels() {
+  PetCoreState s = {};
+  check(std::strcmp(petStageLabel(s), "HATCHLING") == 0, "a hatchling");
+  s.stage = PetLifeStage::Child;
+  check(std::strcmp(petStageLabel(s), "CHILD") == 0, "a child, whatever its scores");
+  s.stage = PetLifeStage::Egg;
+  check(std::strcmp(petStageLabel(s), "EGG") == 0, "an egg");
+  s.stage = PetLifeStage::Youth;
+  check(std::strcmp(petStageLabel(s), "YOUTH") == 0, "a youth that has not chosen");
+  s.branch = PetPersonalityBranch::Foodie;
+  check(std::strcmp(petStageLabel(s), "FOODIE YOUTH") == 0, "a foodie youth");
+  s.branch = PetPersonalityBranch::Affectionate;
+  check(std::strcmp(petStageLabel(s), "HEART YOUTH") == 0, "affectionate reads as HEART");
+  s.stage = PetLifeStage::Adult;
+  check(std::strcmp(petStageLabel(s), "HEART ADULT") == 0, "in an adult too");
+  s.branch = PetPersonalityBranch::Active;
+  check(std::strcmp(petStageLabel(s), "ACTIVE ADULT") == 0, "and an active adult");
+  s.branch = PetPersonalityBranch::Undecided;
+  check(std::strcmp(petStageLabel(s), "ADULT") == 0, "an adult with no branch");
+
+  bool fits = true;
+  for (const auto stage :
+       {PetLifeStage::Egg, PetLifeStage::Hatchling, PetLifeStage::Child, PetLifeStage::Youth, PetLifeStage::Adult}) {
+    for (const auto branch : {PetPersonalityBranch::Undecided, PetPersonalityBranch::Foodie,
+                              PetPersonalityBranch::Affectionate, PetPersonalityBranch::Active}) {
+      PetCoreState p = {};
+      p.stage = stage;
+      p.branch = branch;
+      fits = fits && std::strlen(petStageLabel(p)) <= 12;
+    }
+  }
+  check(fits, "every title fits the header");
+}
+
+void testDailyGreeting() {
+  check(!petDailyGreeting(0, 20000).visible, "no earlier visit, no greeting");
+  check(!petDailyGreeting(20000, 20000).visible, "the same day, none");
+  check(!petDailyGreeting(20001, 20000).visible, "a clock that went backwards, none");
+  auto g = petDailyGreeting(20000, 20001);
+  check(g.visible && g.absence_days == 1 && std::strcmp(g.message, "GOOD MORNING! I'M GLAD YOU'RE HERE.") == 0,
+        "the next day");
+  g = petDailyGreeting(20000, 20003);
+  check(g.absence_days == 3 && std::strcmp(g.message, "WELCOME BACK! I SAVED YOUR SPOT.") == 0,
+        "up to three days away");
+  g = petDailyGreeting(20000, 20004);
+  check(g.absence_days == 4 && std::strcmp(g.message, "YOU'RE BACK! LET'S TAKE TODAY GENTLY.") == 0,
+        "longer than that");
+  check(std::strlen(petDailyGreeting(1, 20).message) <= 40, "and it fits the bubble");
+}
+
+void testIdleAllowed() {
+  PetCoreState s = {};
+  check(petIdleAllowed(s), "a rested rabbit idles");
+  s.needs.energy = 10;
+  check(petIdleAllowed(s), "at 10 energy still");
+  s.needs.energy = 9;
+  check(!petIdleAllowed(s), "under 10 it stops");
+  s.needs.energy = 0;
+  check(!petIdleAllowed(s), "and at none");
+  s.needs.energy = 80;
+  s.activity = PetActivity::Sleeping;
+  check(!petIdleAllowed(s), "a sleeping one does not");
+  PetCoreState egg = petNewEgg();
+  check(!petIdleAllowed(egg), "nor an egg");
+}
+
 }  // namespace
 
 int main() {
+  testStageLabels();
+  testDailyGreeting();
+  testIdleAllowed();
   testOutingPlan();
   testOutingSanitizeAndCodec();
   testOutingSession();

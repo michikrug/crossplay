@@ -16,6 +16,7 @@
 #include "BunnyScene.h"
 #include "PetLifecycle.h"
 #include "PetLines.h"
+#include "PetText.h"
 #include "PetTime.h"
 #include "fontIds.h"
 
@@ -77,13 +78,6 @@ PetIdleFrame frameFor(const PetIdleAction action) {
     default:
       return PetIdleFrame::Normal;
   }
-}
-
-// "hatchling" -> "HATCHLING", plus the personality once it has one.
-void stageLabel(const PetCoreState& pet, char (&out)[32]) {
-  const char* branch = pet.branch == PetPersonalityBranch::Undecided ? "" : pet_core_personality_name(pet.branch);
-  snprintf(out, sizeof(out), "%s%s%s", pet_core_stage_name(pet.stage), *branch ? " " : "", branch);
-  for (char* c = out; *c; ++c) *c = static_cast<char>(toupper(static_cast<unsigned char>(*c)));
 }
 
 }  // namespace
@@ -148,6 +142,12 @@ void BunnyActivity::showHome() {
 }
 
 void BunnyActivity::sayHome() {
+  // The first look on a new day greets you, unless the rabbit is too tired to be talking.
+  if (greeting_ != nullptr && !petMustRest(pet_)) {
+    message_ = greeting_;
+    greeting_ = nullptr;
+    return;
+  }
   const char* line = petHomeLine(pet_, pet_core_production_profile(), esp_random());
   if (line != nullptr) {
     message_ = line;
@@ -176,12 +176,14 @@ void BunnyActivity::onEnter() {
     LOG_INF("BNY", "No save: new egg");
   }
   pet_core_sanitize(pet_, pet_core_production_profile());
+  const uint32_t previousDay = pet_.current_day_key;
   // A save written mid-action must not reopen mid-action.
   if (pet_.activity == PetActivity::Eating || pet_.activity == PetActivity::Playing ||
       pet_.activity == PetActivity::Petting || pet_.activity == PetActivity::Evolving) {
     pet_.activity = PetActivity::Idle;
   }
   catchUp(true);
+  if (pet_.stage != PetLifeStage::Egg) greeting_ = petDailyGreeting(previousDay, pet_.current_day_key).message;
 
   // Loaded here and dropped in onExit(): render() runs per refresh and must not touch the SD card.
   if (pet_.stage == PetLifeStage::Egg) {
@@ -553,7 +555,7 @@ void BunnyActivity::loop() {
             sayHome();
             requestUpdate();
           }
-        } else if (settings_.animation) {
+        } else if (settings_.animation && petIdleAllowed(pet_)) {
           runIdleAnimation();
         }
       } else if (pose_ == PetPose::Idle && tapped) {
@@ -786,8 +788,7 @@ void BunnyActivity::renderChoose() {
 }
 
 void BunnyActivity::renderEvolved() {
-  char label[32];
-  stageLabel(pet_, label);
+  const char* label = petStageLabel(pet_);
   const int top = bodyTop();
   renderer.drawCenteredText(UI_12_FONT_ID, top + 8, "LOOK HOW I GREW!");
   drawRoomAndRabbit(top + 60);
@@ -893,9 +894,7 @@ void BunnyActivity::render(RenderLock&& lock) {
   const int sh = renderer.getScreenHeight();
 
   renderer.clearScreen();
-  char title[32];
-  stageLabel(pet_, title);
-  GUI.drawHeader(renderer, Rect{0, metrics.topPadding, sw, metrics.headerHeight}, title);
+  GUI.drawHeader(renderer, Rect{0, metrics.topPadding, sw, metrics.headerHeight}, petStageLabel(pet_));
 
   const bool needsArt = screen_ != Screen::Choose;
   if (needsArt && !artOk_) {

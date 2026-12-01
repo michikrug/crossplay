@@ -63,6 +63,13 @@ inline bool petIsLowOnEnergy(const PetCoreState& pet) {
          pet.needs.energy < 10U;
 }
 
+// Whether it may do its small idle actions: awake, and not so tired that Bunny stops them
+// (under 10 energy, or none at all). Manual care still works either way.
+inline bool petIdleAllowed(const PetCoreState& pet) {
+  return pet.stage != PetLifeStage::Egg && pet.activity != PetActivity::Sleeping && !petMustRest(pet) &&
+         !petIsLowOnEnergy(pet);
+}
+
 // A sleeper whose energy is full wakes itself. True when it did.
 inline bool petWakeIfRested(PetCoreState& pet) {
   if (pet.activity != PetActivity::Sleeping || pet.needs.energy < 100U) return false;

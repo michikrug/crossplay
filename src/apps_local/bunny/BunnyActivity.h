@@ -108,6 +108,7 @@ class BunnyActivity final : public Activity {
   Screen screen_ = Screen::Home;
   PetPose pose_ = PetPose::Idle;
   const char* message_ = nullptr;
+  const char* greeting_ = nullptr;  // shown once, on the first look of a new day
   bool sleepFrame_ = false;
   PetOutingPlan plan_;
   PetOutingSession outing_;

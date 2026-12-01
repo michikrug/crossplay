@@ -1,5 +1,6 @@
 #include "BunnyActivity.h"
 
+#include <Arduino.h>
 #include <GfxRenderer.h>
 #include <Logging.h>
 #include <Memory.h>
@@ -22,6 +23,8 @@ constexpr int kGrowthSegments = 6;
 constexpr int kSegmentWidth = 39;
 constexpr int kSegmentGap = 4;
 constexpr int kSegmentHeight = 6;
+// How long the feeding, petting or playing pose shows before the rabbit idles again.
+constexpr unsigned long kPoseMs = 1500;
 
 // "hatchling" -> "HATCHLING", plus the personality once it has one.
 void stageLabel(const PetCoreState& pet, char (&out)[32]) {
@@ -36,11 +39,20 @@ std::unique_ptr<Activity> BunnyActivity::create(GfxRenderer& renderer, MappedInp
   return makeUniqueNoThrow<BunnyActivity>(renderer, mappedInput);
 }
 
-void BunnyActivity::catchUp(const bool offline) {
+void BunnyActivity::advance(const bool offline) {
+  pet_core_apply_environment(pet_, petEnvironment(static_cast<int64_t>(time(nullptr)), offline),
+                             pet_core_production_profile());
+}
+
+void BunnyActivity::persist() {
   const int64_t now = static_cast<int64_t>(time(nullptr));
-  pet_core_apply_environment(pet_, petEnvironment(now, offline), pet_core_production_profile());
   // Saved with 0 when the clock is untrusted: the stamp is only a diagnostic.
   store_.save(pet_, clockfloor::trusted(now) ? static_cast<uint32_t>(now) : 0U);
+}
+
+void BunnyActivity::catchUp(const bool offline) {
+  advance(offline);
+  persist();
   LOG_INF("BNY", "stage=%s food=%u joy=%u energy=%u growth=%u age=%um", pet_core_stage_name(pet_.stage),
           pet_.needs.food, pet_.needs.joy, pet_.needs.energy, pet_.growth, static_cast<unsigned>(pet_.age_minutes));
 }
@@ -48,9 +60,9 @@ void BunnyActivity::catchUp(const bool offline) {
 bool BunnyActivity::loadRabbit() {
   char name[40];
   const PetIdleFrame frame = petIdleFrameFor(pet_);
-  petArtName(pet_, PetPose::Idle, frame, false, name);
+  petArtName(pet_, pose_, frame, false, name);
   if (!rabbit_.load(name)) return false;
-  petArtName(pet_, PetPose::Idle, frame, true, name);
+  petArtName(pet_, pose_, frame, true, name);
   return rabbitMask_.load(name);
 }
 
@@ -61,6 +73,11 @@ void BunnyActivity::onEnter() {
     LOG_INF("BNY", "No save: new pet");
   }
   pet_core_sanitize(pet_, pet_core_production_profile());
+  // A save written mid-action must not reopen mid-action.
+  if (pet_.activity == PetActivity::Eating || pet_.activity == PetActivity::Playing ||
+      pet_.activity == PetActivity::Petting) {
+    pet_.activity = PetActivity::Idle;
+  }
   catchUp(true);
 
   // Loaded once here and dropped in onExit(): render() runs per refresh and must not touch the SD card.
@@ -81,7 +98,39 @@ void BunnyActivity::onExit() {
   Activity::onExit();
 }
 
+int BunnyActivity::roomY() const {
+  const auto& metrics = UITheme::getInstance().getMetrics();
+  return metrics.topPadding + metrics.headerHeight + metrics.verticalSpacing + 96;
+}
+
+int BunnyActivity::actionBarY() const { return roomY() + room_.height() + 12; }
+
+void BunnyActivity::care(const int cell) {
+  static constexpr PetCoreAction kActions[] = {PetCoreAction::Feed, PetCoreAction::Pet, PetCoreAction::Play};
+  static constexpr PetPose kPoses[] = {PetPose::Feed, PetPose::Pet, PetPose::Play};
+  // Time first, so the action lands on a pet that is current rather than on stale needs.
+  advance(false);
+  pet_core_apply_action(pet_, kActions[cell], pet_core_production_profile());
+  persist();
+  pose_ = kPoses[cell];
+  poseUntilMs_ = millis() + kPoseMs;
+  if (loadRabbit()) requestUpdate();
+}
+
 void BunnyActivity::loop() {
+  if (artOk_) {
+    if (pose_ != PetPose::Idle && static_cast<long>(millis() - poseUntilMs_) >= 0) {
+      pose_ = PetPose::Idle;
+      pet_.activity = PetActivity::Idle;
+      if (loadRabbit()) requestUpdate();
+    }
+    int tapX = 0;
+    int tapY = 0;
+    if (pose_ == PetPose::Idle && mappedInput.wasScreenTapped(tapX, tapY) && tapY >= actionBarY()) {
+      care(std::clamp(tapX * 3 / renderer.getScreenWidth(), 0, 2));
+    }
+  }
+
   // An app never names where Back goes; the shelf puts it back in whichever
   // folder opened it. See docs/shelf.md. The global back-swipe gesture arrives
   // as Button::Back too.
@@ -172,15 +221,15 @@ void BunnyActivity::render(RenderLock&&) {
 
   drawStats(bodyY);
 
-  const int roomY = bodyY + 96;
-  room_.draw(renderer, (sw - room_.width()) / 2, roomY);
+  const int roomTop = roomY();
+  room_.draw(renderer, (sw - room_.width()) / 2, roomTop);
   // The mask cuts the rabbit out of the room lines behind it, then the art goes on top.
   const int rx = (sw - rabbit_.width()) / 2;
-  const int ry = roomY + 185 - rabbit_.height() / 2;
+  const int ry = roomTop + 185 - rabbit_.height() / 2;
   rabbitMask_.draw(renderer, rx, ry, false);
   rabbit_.draw(renderer, rx, ry);
 
-  const int barY = roomY + room_.height() + 12;
+  const int barY = actionBarY();
   drawActionBar(barY);
 
   char day[16];

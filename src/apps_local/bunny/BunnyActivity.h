@@ -10,6 +10,7 @@
 
 #include "../../activities/Activity.h"
 #include "BunnyArt.h"
+#include "PetArt.h"
 #include "PetCore.h"
 #include "PetStore.h"
 
@@ -26,12 +27,21 @@ class BunnyActivity final : public Activity {
   void render(RenderLock&&) override;
 
  private:
-  // Brings the pet up to `now` and writes it to the card. `offline` marks the gap
-  // since the app was last open, as opposed to minutes the pet was being watched.
+  // Brings the pet up to `now`. `offline` marks the gap since the app was last
+  // open, as opposed to minutes the pet was being watched.
+  void advance(bool offline);
+  void persist();
   void catchUp(bool offline);
 
-  // Loads the rabbit art for the pet's current stage and mood.
+  // Loads the rabbit art for the pet's current stage, mood and pose.
   bool loadRabbit();
+
+  // Screen rows shared by render() and the tap handler, so a cell is where it is drawn.
+  int roomY() const;
+  int actionBarY() const;
+
+  // One of the three cells was tapped: apply the care and show its pose for a moment.
+  void care(int cell);
 
   void drawStats(int y) const;
   void drawActionBar(int y) const;
@@ -40,4 +50,6 @@ class BunnyActivity final : public Activity {
   PetStore store_;
   BunnyArt room_, rabbit_, rabbitMask_, feedIcon_, petIcon_, playIcon_, loveIcon_;
   bool artOk_ = false;
+  PetPose pose_ = PetPose::Idle;
+  unsigned long poseUntilMs_ = 0;
 };

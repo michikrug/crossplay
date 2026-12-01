@@ -20,6 +20,7 @@
 #include "../../src/apps_local/bunny/PetDialogue.h"
 #include "../../src/apps_local/bunny/PetIdle.h"
 #include "../../src/apps_local/bunny/PetLifecycle.h"
+#include "../../src/apps_local/bunny/PetLines.h"
 #include "../../src/apps_local/bunny/PetSave.h"
 #include "../../src/apps_local/bunny/PetSettings.h"
 #include "../../src/apps_local/bunny/PetTime.h"
@@ -669,9 +670,75 @@ void testSettingsCodec() {
   check(!bunnySettingsDecode(odd, keep), "so is a byte that is not a switch");
 }
 
+bool oneOf(const char* line, std::initializer_list<const char*> options) {
+  if (line == nullptr) return false;
+  for (const char* o : options) {
+    if (std::strcmp(line, o) == 0) return true;
+  }
+  return false;
+}
+
+void testHomeLines() {
+  PetCoreState s = {};
+  check(petHomeLine(s, profile(), 0) == nullptr, "a content hatchling has no special line: the chatter takes over");
+
+  s.needs.energy = 0;
+  check(std::strcmp(petHomeLine(s, profile(), 0), "TAP ME TO TUCK ME IN.") == 0, "no energy: asks to be tucked in");
+  s.needs.energy = 5;
+  check(std::strcmp(petHomeLine(s, profile(), 0), "I'M LOW ON ENERGY. MAY I REST?") == 0, "nearly none: asks to rest");
+  s.needs.energy = 80;
+
+  s.growth = profile().hatchling_growth_limit;
+  s.needs.joy = 20;
+  check(std::strcmp(petHomeLine(s, profile(), 0), "CARE FOR ME TO HELP ME GROW.") == 0,
+        "full of growth but neglected: says what it needs");
+  s.needs.joy = 80;
+  check(petHomeLine(s, profile(), 0) == nullptr, "and says nothing special once it can evolve");
+
+  PetCoreState child = {};
+  child.stage = PetLifeStage::Child;
+  child.growth = profile().child_growth_limit;
+  child.needs.food = 10;
+  check(std::strcmp(petHomeLine(child, profile(), 0), "CARE FOR ME TO FIND MY PATH.") == 0,
+        "a neglected child at its limit");
+
+  const PetPersonalityBranch branches[] = {PetPersonalityBranch::Foodie, PetPersonalityBranch::Affectionate,
+                                           PetPersonalityBranch::Active};
+  bool all = true;
+  for (const auto stage : {PetLifeStage::Youth, PetLifeStage::Adult}) {
+    for (const auto branch : branches) {
+      for (uint32_t r = 0; r < 3; ++r) {
+        PetCoreState p = {};
+        p.stage = stage;
+        p.branch = branch;
+        const char* line = petHomeLine(p, profile(), r);
+        all = all && line != nullptr && std::strlen(line) <= 32;
+      }
+    }
+  }
+  check(all, "every youth and adult personality has its lines, and they fit the bubble");
+
+  PetCoreState a = {};
+  a.stage = PetLifeStage::Adult;
+  a.branch = PetPersonalityBranch::Affectionate;
+  check(oneOf(petHomeLine(a, profile(), 4),
+              {"WE GREW UP SIDE BY SIDE.", "MY HEART IS ALWAYS WITH YOU.", "THERE'S ALWAYS ROOM FOR A HUG."}),
+        "an affectionate adult speaks affectionately");
+  a.needs.food = 10;
+  check(petHomeLine(a, profile(), 4) == nullptr, "but a hungry one falls back to asking for food");
+
+  PetCoreState y = {};
+  y.stage = PetLifeStage::Youth;
+  check(petHomeLine(y, profile(), 0) == nullptr, "an undecided youth has no personality line");
+  y.stage = PetLifeStage::Adult;
+  y.growth = 999;
+  check(petHomeLine(y, profile(), 0) == nullptr, "and an adult has no growth hint");
+}
+
 }  // namespace
 
 int main() {
+  testHomeLines();
   testToneSequencer();
   testSettingsCodec();
   testIdleScheduler();

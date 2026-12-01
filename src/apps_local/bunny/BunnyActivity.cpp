@@ -14,6 +14,7 @@
 #include "../../components/UITheme.h"
 #include "../Shelf.h"
 #include "PetLifecycle.h"
+#include "PetLines.h"
 #include "PetTime.h"
 #include "fontIds.h"
 
@@ -136,10 +137,9 @@ void BunnyActivity::showHome() {
 }
 
 void BunnyActivity::sayHome() {
-  if (petMustRest(pet_)) {
-    message_ = "TAP ME TO TUCK ME IN.";
-  } else if (petIsLowOnEnergy(pet_)) {
-    message_ = "I'M LOW ON ENERGY. MAY I REST?";
+  const char* line = petHomeLine(pet_, pet_core_production_profile(), esp_random());
+  if (line != nullptr) {
+    message_ = line;
   } else {
     say(pet_dialogue_context_for_state(pet_));
   }

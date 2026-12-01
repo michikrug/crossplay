@@ -15,6 +15,7 @@
 #include "PetCore.h"
 #include "PetDialogue.h"
 #include "PetIdle.h"
+#include "PetOuting.h"
 #include "PetSettings.h"
 #include "PetStore.h"
 
@@ -38,6 +39,7 @@ class BunnyActivity final : public Activity {
     Choose,   // which path the rabbit takes into youth
     Evolved,  // the new stage, for a moment
     Sleep,    // resting; energy comes back by the minute
+    Outing,   // out for a walk, or just back from one
   };
 
   // Brings the pet up to `now`. `offline` marks the gap since the app was last
@@ -66,6 +68,14 @@ class BunnyActivity final : public Activity {
   int energyRowY() const;
   int wakeButtonY() const;
   // Tapping the rabbit pets it; the TALK button makes it speak and changes no stats.
+  // Once a day the rabbit may go out for a few hours. True when it took over the screen.
+  bool reconcileOuting(bool initial);
+  void startOutingScreen();
+  // Away counts as asleep, so the time out is gentle on its needs; coming home wakes it.
+  void beginAway();
+  void finishOuting();
+  void drawOutingCharacter(int centerX, bool bag, bool souvenir, bool faceRight) const;
+  void renderOuting();
   void care(int cell);
   void talk();
   int rabbitX() const;
@@ -99,6 +109,10 @@ class BunnyActivity final : public Activity {
   PetPose pose_ = PetPose::Idle;
   const char* message_ = nullptr;
   bool sleepFrame_ = false;
+  PetOutingPlan plan_;
+  PetOutingSession outing_;
+  unsigned long nextOutingCheckMs_ = 0;
+  unsigned long nextAwayRedrawMs_ = 0;
   BunnySettings settings_;
   BunnySound sound_;
   bool idleActive_ = false;

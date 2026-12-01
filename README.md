@@ -91,7 +91,7 @@ the import lands a real pack instead of failing on an unreachable host.
 | **RSS**         | The sites you read, newest first, as text. Feeds are added from a phone. |
 | **Weather**     | Today and the next six days for your city, read only when you open it.   |
 | **Reading Stats** | Minutes read a day, this week's total, your streak, and the books you finished this year. |
-| **Bunny** | A pet rabbit to feed, talk to and play with; tap it to pet it. It goes to sleep when you leave the app and wakes a little hungry, and its art lives on the card. |
+| **Bunny** | A pet rabbit to feed, talk to and play with; tap it to pet it. It sometimes goes out for a few hours and comes back with a souvenir. It goes to sleep when you leave the app and wakes a little hungry, and its art lives on the card. |
 
 Don't want all of them? Tap GAMES or APPS at the top of the list on your device and
 untick what you don't play.

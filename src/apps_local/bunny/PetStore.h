@@ -3,6 +3,7 @@
 #include <cstdint>
 
 #include "PetCore.h"
+#include "PetOuting.h"
 #include "PetSettings.h"
 
 // The pet's two save slots on the SD card, /.crosspoint/bunny/pet_{0,1}.sav.
@@ -20,6 +21,11 @@ class PetStore {
   // The two home-screen switches. A missing or damaged file leaves `s` at its defaults.
   bool loadSettings(BunnySettings& s);
   bool saveSettings(const BunnySettings& s);
+
+  // Today's outing plan. A missing or damaged file leaves `plan` empty, which only
+  // means the rabbit decides again.
+  bool loadPlan(PetOutingPlan& plan);
+  bool savePlan(const PetOutingPlan& plan);
 
  private:
   uint32_t sequence_ = 0;

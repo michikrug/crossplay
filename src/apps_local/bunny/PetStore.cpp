@@ -56,6 +56,27 @@ bool PetStore::saveSettings(const BunnySettings& s) {
   return true;
 }
 
+bool PetStore::loadPlan(PetOutingPlan& plan) {
+  HalFile file;
+  if (!Storage.openFileForRead("BNY", "/.crosspoint/bunny/outing.bin", file)) return false;
+  uint8_t bytes[kPetOutingPlanBytes];
+  if (file.read(bytes, sizeof(bytes)) != static_cast<int>(sizeof(bytes))) return false;
+  return pet_outing_plan_decode(bytes, plan);
+}
+
+bool PetStore::savePlan(const PetOutingPlan& plan) {
+  uint8_t bytes[kPetOutingPlanBytes];
+  pet_outing_plan_encode(plan, bytes);
+  if (!Storage.ensureDirectoryExists("/.crosspoint/bunny")) return false;
+  HalFile file;
+  if (!Storage.openFileForWrite("BNY", "/.crosspoint/bunny/outing.bin", file) ||
+      file.write(bytes, sizeof(bytes)) != sizeof(bytes)) {
+    LOG_ERR("BNY", "Outing plan not saved");
+    return false;
+  }
+  return true;
+}
+
 bool PetStore::load(PetCoreState& state) {
   PetSaveRecord records[kPetSaveSlotCount];
   for (size_t i = 0; i < kPetSaveSlotCount; ++i) records[i] = readSlot(i);

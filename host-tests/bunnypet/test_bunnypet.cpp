@@ -21,6 +21,7 @@
 #include "../../src/apps_local/bunny/PetIdle.h"
 #include "../../src/apps_local/bunny/PetLifecycle.h"
 #include "../../src/apps_local/bunny/PetLines.h"
+#include "../../src/apps_local/bunny/PetOuting.h"
 #include "../../src/apps_local/bunny/PetSave.h"
 #include "../../src/apps_local/bunny/PetSettings.h"
 #include "../../src/apps_local/bunny/PetTime.h"
@@ -832,9 +833,140 @@ void testTuckIn() {
         "back after three minutes, it is still asleep: that is when WAKE UP shows");
 }
 
+constexpr uint32_t kDayStart = 20000u * 86400u;  // 00:00 UTC of an arbitrary day
+
+void testOutingPlan() {
+  PetOutingPlan plan;
+  check(!pet_outing_plan_day(plan, 0, 0, 0, 0), "no clock, no decision");
+
+  // 08:00 UTC, and a roll that sends it out (0 % 5 < 2).
+  const uint32_t morning = kDayStart + 8 * 3600;
+  check(pet_outing_plan_day(plan, morning, 0, 0, 0), "the first look at a new day decides");
+  check(plan.departure_epoch_seconds == kDayStart + 9 * 3600, "the earliest departure is 09:00 UTC");
+  check(plan.return_epoch_seconds == plan.departure_epoch_seconds + 3600, "and the shortest trip is an hour");
+  check(!pet_outing_plan_day(plan, morning + 60, 0, 0, 0), "a day is decided once");
+
+  PetOutingPlan latest;
+  pet_outing_plan_day(latest, morning, 1, 0xFFFFFFF0u, 0xFFFFFFF0u);
+  check(
+      latest.departure_epoch_seconds >= kDayStart + 9 * 3600 && latest.departure_epoch_seconds <= kDayStart + 16 * 3600,
+      "it always leaves between 09:00 and 16:00");
+  const uint32_t away = latest.return_epoch_seconds - latest.departure_epoch_seconds;
+  check(away >= 3600 && away <= 7 * 3600, "and is gone one to seven hours");
+
+  PetOutingPlan stays;
+  pet_outing_plan_day(stays, morning, 2, 0, 0);
+  check(pet_outing_plan_status(stays, morning) == PetOutingPlanStatus::StayingHome,
+        "a roll of 2 in 5 or more stays home");
+  int outings = 0;
+  for (uint32_t r = 0; r < 10; ++r) {
+    PetOutingPlan p;
+    pet_outing_plan_day(p, morning, r, 0, 0);
+    if (p.return_epoch_seconds != 0) ++outings;
+  }
+  check(outings == 4, "four rolls in ten go out");
+
+  // Opened at 11:00, the earliest it can leave is ten minutes from now.
+  PetOutingPlan lead;
+  pet_outing_plan_day(lead, kDayStart + 11 * 3600, 0, 0, 0);
+  check(lead.departure_epoch_seconds == kDayStart + 11 * 3600 + 600, "it never leaves in under ten minutes");
+
+  PetOutingPlan late;
+  const bool decided = pet_outing_plan_day(late, kDayStart + 15 * 3600 + 55 * 60, 0, 0, 0);
+  check(decided && late.return_epoch_seconds == 0, "too late in the day to leave: it stays home");
+
+  const uint32_t tomorrow = morning + 86400;
+  check(pet_outing_plan_day(plan, tomorrow, 0, 0, 0), "and the next UTC day decides again");
+
+  PetOutingPlan s = {};
+  s.decision_day_key = 20000;
+  s.departure_epoch_seconds = 1000;
+  s.return_epoch_seconds = 5000;
+  check(pet_outing_plan_status(s, 999) == PetOutingPlanStatus::Scheduled, "before it leaves: scheduled");
+  check(pet_outing_plan_status(s, 1000) == PetOutingPlanStatus::Away, "at departure: away");
+  check(pet_outing_plan_status(s, 4999) == PetOutingPlanStatus::Away &&
+            pet_outing_plan_remaining_seconds(s, 4000) == 1000,
+        "with the time left counted down");
+  check(pet_outing_plan_status(s, 5000) == PetOutingPlanStatus::Completed, "at the return: completed");
+  pet_outing_complete_plan(s);
+  check(pet_outing_plan_status(s, 5000) == PetOutingPlanStatus::StayingHome && s.decision_day_key == 20000,
+        "showing it clears the trip but keeps today's decision");
+}
+
+void testOutingSanitizeAndCodec() {
+  PetOutingPlan bad;
+  bad.decision_day_key = 5;
+  bad.departure_epoch_seconds = 9000;
+  bad.return_epoch_seconds = 8000;
+  pet_outing_sanitize_plan(bad);
+  check(bad.decision_day_key == 0 && bad.departure_epoch_seconds == 0,
+        "a trip that returns before it leaves is dropped");
+  PetOutingPlan orphan;
+  orphan.departure_epoch_seconds = 100;
+  orphan.return_epoch_seconds = 200;
+  pet_outing_sanitize_plan(orphan);
+  check(orphan.return_epoch_seconds == 0, "and so is one with no decision day");
+
+  PetOutingPlan plan;
+  plan.decision_day_key = 20000;
+  plan.departure_epoch_seconds = 1728000000;
+  plan.return_epoch_seconds = 1728010000;
+  uint8_t bytes[kPetOutingPlanBytes];
+  pet_outing_plan_encode(plan, bytes);
+  PetOutingPlan back;
+  check(pet_outing_plan_decode(bytes, back) && back.decision_day_key == 20000 &&
+            back.departure_epoch_seconds == 1728000000 && back.return_epoch_seconds == 1728010000,
+        "a plan survives a round trip");
+
+  uint8_t flipped[kPetOutingPlanBytes];
+  std::memcpy(flipped, bytes, sizeof(flipped));
+  flipped[9] ^= 1;
+  PetOutingPlan keep;
+  check(!pet_outing_plan_decode(flipped, keep) && keep.decision_day_key == 0, "a flipped bit fails the checksum");
+  flipped[0] = 'X';
+  check(!pet_outing_plan_decode(flipped, keep), "and a foreign file is refused");
+}
+
+void testOutingSession() {
+  PetOutingSession s;
+  check(!pet_outing_active(s) && !pet_outing_start(s, 0, 0), "nothing to start with no duration");
+  check(pet_outing_start(s, 1000, 60000) && s.phase == PetOutingPhase::Packing, "it starts by packing");
+  check(!pet_outing_start(s, 1000, 60000), "and cannot start twice");
+  check(!pet_outing_update(s, 2499), "packing takes 1.5 seconds");
+  check(pet_outing_update(s, 2500) && s.phase == PetOutingPhase::Leaving, "then it leaves");
+  check(pet_outing_update(s, 4300) && s.phase == PetOutingPhase::Away, "and is away");
+  check(
+      !pet_outing_update(s, 4300 + 59999) && pet_outing_update(s, 4300 + 60000) && s.phase == PetOutingPhase::Returning,
+      "for exactly the time it was given");
+  check(pet_outing_update(s, 64300 + 1700) && s.phase == PetOutingPhase::Reunion, "it returns");
+  check(pet_outing_update(s, 66000 + 2300) && s.phase == PetOutingPhase::Home && !pet_outing_active(s),
+        "and is home again");
+
+  PetOutingSession c;
+  pet_outing_resume_away(c, 0, 5000);
+  check(c.phase == PetOutingPhase::Away, "opened mid-trip, it is already away");
+  check(pet_outing_call_home(c, 100) && c.phase == PetOutingPhase::Returning, "CALL HER HOME brings it back");
+  check(!pet_outing_call_home(c, 200), "but only while away");
+  PetOutingSession w;
+  pet_outing_start(w, 0, 5000);
+  check(!pet_outing_call_home(w, 10), "not while it is still packing");
+
+  PetOutingSession r;
+  check(pet_outing_resume_returning(r, 50) && r.phase == PetOutingPhase::Returning,
+        "opened after the return, the homecoming plays");
+
+  PetOutingSession wrap;
+  pet_outing_start(wrap, 0xFFFFFF00u, 100000);
+  check(!pet_outing_update(wrap, 0xFFFFFF00u + 100) && pet_outing_update(wrap, 0xFFFFFF00u + 1500),
+        "a deadline across the millisecond wrap still comes on time");
+}
+
 }  // namespace
 
 int main() {
+  testOutingPlan();
+  testOutingSanitizeAndCodec();
+  testOutingSession();
   testTuckIn();
   testTalkLine();
   testHomeLines();

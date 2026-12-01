@@ -13,6 +13,7 @@
 
 #include "../../components/UITheme.h"
 #include "../Shelf.h"
+#include "BunnyScene.h"
 #include "PetLifecycle.h"
 #include "PetLines.h"
 #include "PetTime.h"
@@ -34,6 +35,11 @@ constexpr uint8_t kHatchTaps = 3;
 constexpr unsigned long kIdleMs = 1800;
 // How long a line from TALK stays in the bubble.
 constexpr unsigned long kTalkMs = 4000;
+// Bunny plays the homecoming only if the device wakes within five minutes of the return. This one
+// is opened at any time, so a rabbit that came back since you last looked still gets its welcome.
+constexpr uint32_t kWelcomeBackSeconds = 24U * 3600U;
+constexpr unsigned long kOutingCheckMs = 5000;
+constexpr unsigned long kAwayRedrawMs = 60000;
 // Sleep refreshes once a minute, which is how fast energy comes back (6 a minute).
 constexpr unsigned long kSleepTickMs = 60000;
 
@@ -133,6 +139,8 @@ void BunnyActivity::showHome() {
   pose_ = PetPose::Idle;
   idleActive_ = false;
   talkActive_ = false;
+  outing_ = {};
+  nextOutingCheckMs_ = millis() + kOutingCheckMs;
   nextIdleMs_ = millis() + pet_idle_next_delay_ms(esp_random());
   artOk_ = loadHomeArt();
   sayHome();
@@ -162,6 +170,7 @@ void BunnyActivity::onEnter() {
   store_.loadSettings(settings_);
   sound_.begin();
   sound_.setEnabled(settings_.sound);
+  store_.loadPlan(plan_);
   if (!store_.load(pet_)) {
     pet_ = petNewEgg();
     LOG_INF("BNY", "No save: new egg");
@@ -181,6 +190,8 @@ void BunnyActivity::onEnter() {
     requestUpdate();
     return;
   }
+  // Before the sleep check: a rabbit that is out, or just back, is not in its bed.
+  if (reconcileOuting(true)) return;
   if (pet_.activity == PetActivity::Sleeping && !petWakeIfRested(pet_)) {
     screen_ = Screen::Sleep;
     untilMs_ = millis() + kSleepTickMs;
@@ -252,6 +263,66 @@ bool BunnyActivity::onRabbit(const int x, const int y) const {
   const int left = rabbitX();
   const int top = rabbitY(roomY());
   return rabbit_.loaded() && x >= left && x < left + rabbit_.width() && y >= top && y < top + rabbit_.height();
+}
+
+bool BunnyActivity::reconcileOuting(const bool initial) {
+  const int64_t now = static_cast<int64_t>(time(nullptr));
+  // The plan keeps 32-bit epoch seconds (to 2106), and an unset clock has no day to decide.
+  if (pet_.stage == PetLifeStage::Egg || !clockfloor::trusted(now) || now > INT64_C(0xFFFFFFFF)) return false;
+  const uint32_t t = static_cast<uint32_t>(now);
+
+  if (pet_outing_plan_day(plan_, t, esp_random(), esp_random(), esp_random())) store_.savePlan(plan_);
+  const PetOutingPlanStatus status = pet_outing_plan_status(plan_, t);
+
+  if (status == PetOutingPlanStatus::Completed) {
+    if (plan_.return_epoch_seconds == 0U) return false;
+    if (initial && t - plan_.return_epoch_seconds <= kWelcomeBackSeconds &&
+        pet_outing_resume_returning(outing_, millis())) {
+      startOutingScreen();
+      return true;
+    }
+    // Back long ago, or the app was already open: nothing to show, so settle it.
+    pet_outing_complete_plan(plan_);
+    store_.savePlan(plan_);
+    return false;
+  }
+  if (status != PetOutingPlanStatus::Away) return false;
+  // Leaving takes an awake rabbit at home. Opening the app mid-trip does not: it was out all along.
+  if (!initial && pet_.activity == PetActivity::Sleeping) return false;
+
+  const uint32_t remainingMs = pet_outing_plan_remaining_seconds(plan_, t) * 1000U;
+  const bool started = initial ? pet_outing_resume_away(outing_, millis(), remainingMs)
+                               : pet_outing_start(outing_, millis(), remainingMs);
+  if (!started) return false;
+  startOutingScreen();
+  return true;
+}
+
+void BunnyActivity::startOutingScreen() {
+  screen_ = Screen::Outing;
+  pose_ = PetPose::Idle;
+  idleActive_ = false;
+  talkActive_ = false;
+  if (outing_.phase == PetOutingPhase::Away) beginAway();
+  artOk_ = loadHomeArt();
+  requestUpdate();
+}
+
+void BunnyActivity::beginAway() {
+  advance(false);
+  pet_.activity = PetActivity::Sleeping;
+  persist();
+  nextAwayRedrawMs_ = millis() + kAwayRedrawMs;
+}
+
+void BunnyActivity::finishOuting() {
+  // The whole time out counts as offline, and as sleep: it comes home rested, a little hungry.
+  advance(true);
+  if (pet_.activity == PetActivity::Sleeping) pet_.activity = PetActivity::Idle;
+  pet_outing_complete_plan(plan_);
+  store_.savePlan(plan_);
+  persist();
+  showHome();
 }
 
 void BunnyActivity::talk() {
@@ -426,6 +497,25 @@ void BunnyActivity::loop() {
     case Screen::Evolved:
       if (tapped || due(untilMs_)) showHome();
       break;
+    case Screen::Outing:
+      if (!artOk_) break;
+      if (pet_outing_update(outing_, millis())) {
+        if (outing_.phase == PetOutingPhase::Away) beginAway();
+        if (outing_.phase == PetOutingPhase::Home) {
+          finishOuting();
+        } else {
+          requestUpdate();
+        }
+      } else if (outing_.phase == PetOutingPhase::Away) {
+        if (tapped && tapY >= actionBarY() && tapY < actionBarY() + 142) {
+          if (pet_outing_call_home(outing_, millis())) requestUpdate();
+        } else if (due(nextAwayRedrawMs_)) {
+          // The time left is on screen, so it is redrawn once a minute.
+          nextAwayRedrawMs_ = millis() + kAwayRedrawMs;
+          requestUpdate();
+        }
+      }
+      break;
     case Screen::Sleep:
       if (!artOk_) break;
       if (tapped && tapY >= wakeButtonY() && tapY < wakeButtonY() + 76) {
@@ -453,6 +543,10 @@ void BunnyActivity::loop() {
         // Care just paid out growth: this is when a stage can become due.
         checkLifecycle();
       } else if (pose_ == PetPose::Idle && !tapped) {
+        if (due(nextOutingCheckMs_)) {
+          nextOutingCheckMs_ = millis() + kOutingCheckMs;
+          if (reconcileOuting(false)) break;
+        }
         if (talkActive_) {
           if (due(talkUntilMs_)) {
             talkActive_ = false;
@@ -536,7 +630,7 @@ void BunnyActivity::drawStats(const int y) const {
   const int energyW = renderer.getTextWidth(UI_12_FONT_ID, text);
   renderer.drawText(UI_12_FONT_ID, sw - kMargin - energyW, row2, text);
   // Underlined while it can be tapped to put the rabbit to bed.
-  if (pet_.needs.energy < 100) {
+  if (pet_.needs.energy < 100 && screen_ == Screen::Home) {
     const int lineY = row2 + renderer.getLineHeight(UI_12_FONT_ID);
     renderer.drawLine(sw - kMargin - energyW, lineY, sw - kMargin, lineY);
   }
@@ -701,6 +795,78 @@ void BunnyActivity::renderEvolved() {
   renderer.drawCenteredText(UI_10_FONT_ID, top + 60 + room_.height() + 64, "TAP TO CONTINUE");
 }
 
+void BunnyActivity::drawOutingCharacter(const int centerX, const bool bag, const bool souvenir,
+                                        const bool faceRight) const {
+  const int cy = roomY() + 199;
+  if (bag) bunnyscene::bag(renderer, faceRight ? centerX - 105 : centerX + 47, cy - 80);
+  const int x = centerX - rabbit_.width() / 2;
+  const int y = cy - rabbit_.height() / 2;
+  rabbitMask_.draw(renderer, x, y, false, faceRight);
+  rabbit_.draw(renderer, x, y, true, faceRight);
+  if (souvenir) bunnyscene::souvenir(renderer, pet_.branch, centerX + 72, cy + 20);
+}
+
+void BunnyActivity::renderOuting() {
+  const int sw = renderer.getScreenWidth();
+  const int roomTop = roomY();
+  drawStats(bodyTop());
+  room_.draw(renderer, (sw - room_.width()) / 2, roomTop);
+
+  switch (outing_.phase) {
+    case PetOutingPhase::Packing:
+      drawOutingCharacter(230, true, false, false);
+      break;
+    case PetOutingPhase::Leaving:
+      bunnyscene::footprints(renderer, roomTop, false);
+      drawOutingCharacter(392, true, false, true);
+      bunnyscene::motionLines(renderer, roomTop);
+      break;
+    case PetOutingPhase::Away:
+      bunnyscene::footprints(renderer, roomTop, false);
+      bunnyscene::birds(renderer, roomTop);
+      break;
+    case PetOutingPhase::Returning:
+      bunnyscene::footprints(renderer, roomTop, true);
+      drawOutingCharacter(385, true, true, false);
+      break;
+    case PetOutingPhase::Reunion:
+      drawOutingCharacter(235, false, true, false);
+      bunnyscene::sparkle(renderer, 75, roomTop + 119, 8);
+      bunnyscene::sparkle(renderer, 402, roomTop + 98, 7);
+      break;
+    case PetOutingPhase::Home:
+    default:
+      break;
+  }
+
+  const int barY = actionBarY();
+  if (outing_.phase == PetOutingPhase::Away) {
+    // How long until it is back, in the empty space the speech bubble uses at home.
+    const uint32_t left = pet_outing_plan_remaining_seconds(plan_, static_cast<uint32_t>(time(nullptr)));
+    char text[32];
+    if (left >= 3600U) {
+      snprintf(text, sizeof(text), "BACK IN %u H %02u MIN", static_cast<unsigned>(left / 3600U),
+               static_cast<unsigned>(left % 3600U / 60U));
+    } else {
+      snprintf(text, sizeof(text), "BACK IN %u MIN", static_cast<unsigned>((left + 59U) / 60U));
+    }
+    renderer.drawCenteredText(UI_12_FONT_ID, bodyTop() + 90, text);
+
+    // One wide cell: CALL HER HOME.
+    renderer.fillRect(14, barY, sw - 28, 3);
+    talkIcon_.draw(renderer, (sw - talkIcon_.width()) / 2, barY + 16);
+    const char* label = "CALL HER HOME";
+    renderer.drawText(UI_12_FONT_ID, (sw - renderer.getTextWidth(UI_12_FONT_ID, label)) / 2,
+                      barY + 16 + talkIcon_.height() + 8, label);
+  } else {
+    drawActionBar(barY);
+  }
+
+  char day[16];
+  snprintf(day, sizeof(day), "DAY %u", static_cast<unsigned>(pet_.day));
+  renderer.drawText(UI_10_FONT_ID, (sw - renderer.getTextWidth(UI_10_FONT_ID, day)) / 2, switchRowY(), day);
+}
+
 void BunnyActivity::renderSleep() {
   const int sw = renderer.getScreenWidth();
   const int top = bodyTop();
@@ -758,6 +924,9 @@ void BunnyActivity::render(RenderLock&& lock) {
       break;
     case Screen::Sleep:
       renderSleep();
+      break;
+    case Screen::Outing:
+      renderOuting();
       break;
   }
   lock.unlock();  // as above

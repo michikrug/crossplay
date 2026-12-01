@@ -801,9 +801,41 @@ void testTalkLine() {
         "talking changes no stats");
 }
 
+void testTuckIn() {
+  PetCoreState egg = petNewEgg();
+  petTuckIn(egg);
+  check(egg.activity != PetActivity::Sleeping, "an egg is not put to bed");
+
+  PetCoreState s = {};
+  s.activity = PetActivity::Eating;
+  petTuckIn(s);
+  check(s.activity == PetActivity::Sleeping, "leaving mid-action still puts it to bed");
+  petTuckIn(s);
+  check(s.activity == PetActivity::Sleeping, "and an already sleeping rabbit stays so");
+
+  // The reason it exists: a day away awake costs 17 love; a day away asleep costs none.
+  PetCoreState awake = {};
+  PetCoreState tucked = {};
+  petTuckIn(tucked);
+  pet_core_advance_minutes(awake, 24 * 60, profile(), true);
+  pet_core_advance_minutes(tucked, 24 * 60, profile(), true);
+  check(awake.bond == 1 && awake.needs.energy == 0, "a rabbit left awake for a day is exhausted and has lost its love");
+  check(tucked.bond == 18 && tucked.care_mistakes == 0, "one put to bed loses nothing");
+  check(petWakeIfRested(tucked) && tucked.needs.energy == 100, "and wakes fully rested when you come back");
+  check(tucked.needs.food == 30 && tucked.needs.joy == 35, "a little hungry, which it says");
+
+  PetCoreState brief = {};
+  brief.needs.energy = 50;
+  petTuckIn(brief);
+  pet_core_advance_minutes(brief, 3, profile(), true);
+  check(brief.activity == PetActivity::Sleeping && !petWakeIfRested(brief) && brief.needs.energy == 68,
+        "back after three minutes, it is still asleep: that is when WAKE UP shows");
+}
+
 }  // namespace
 
 int main() {
+  testTuckIn();
   testTalkLine();
   testHomeLines();
   testToneSequencer();

@@ -194,7 +194,13 @@ void BunnyActivity::onEnter() {
 
 void BunnyActivity::onExit() {
   sound_.end();
-  catchUp(false);
+  advance(false);
+  // Time away counts as offline minutes, which are kind to a sleeper and cruel to a
+  // rabbit left awake; see petTuckIn().
+  petTuckIn(pet_);
+  persist();
+  LOG_INF("BNY", "left: stage=%s activity=%s energy=%u", pet_core_stage_name(pet_.stage),
+          pet_core_activity_name(pet_.activity), pet_.needs.energy);
   room_ = {};
   nest_ = {};
   rabbit_ = {};

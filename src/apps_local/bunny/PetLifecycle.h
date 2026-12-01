@@ -43,6 +43,15 @@ inline PetStep petLifecycleStep(PetCoreState& pet, const PetCoreProfile& profile
   return pet.evolution_ready ? PetStep::Evolve : PetStep::None;
 }
 
+// Leaving the app puts the rabbit to bed. Time away is simulated as offline minutes,
+// and an awake rabbit would run its energy to zero in two hours and then lose a
+// point of love every hour; a sleeping one regains energy and its fullness and joy
+// stop at 30 and 35. An egg has nothing to put to bed.
+inline void petTuckIn(PetCoreState& pet) {
+  if (pet.stage == PetLifeStage::Egg) return;
+  pet.activity = PetActivity::Sleeping;
+}
+
 // Awake with nothing left: care is refused until it has slept.
 inline bool petMustRest(const PetCoreState& pet) {
   return pet.stage != PetLifeStage::Egg && pet.activity != PetActivity::Sleeping && pet.needs.energy == 0U;

@@ -280,7 +280,9 @@ int BunnyActivity::energyRowY() const {
   return bodyTop() + renderer.getLineHeight(UI_12_FONT_ID) + 4 + kSegmentHeight + 16;
 }
 
-int BunnyActivity::wakeButtonY() const { return bodyTop() + 110 + nest_.height() + 24; }
+int BunnyActivity::nestY() const { return bodyTop() + 110; }
+
+int BunnyActivity::wakeButtonY() const { return nestY() + nest_.height() + 24; }
 
 void BunnyActivity::rest() {
   advance(false);
@@ -850,39 +852,62 @@ void BunnyActivity::drawRoomAndRabbit(const int roomTop) const {
   rabbit_.draw(renderer, rx, ry);
 }
 
-// A white speech bubble with chamfered corners and a tail toward the rabbit, drawn
-// over the top of the room. Bunny's shape.
-void BunnyActivity::drawBubble(const int y) const {
-  if (message_ == nullptr) return;
+// A white speech bubble with chamfered corners and a tail toward the rabbit, drawn over the top of
+// the room. Bunny's shape. `thought` swaps the tail for a trail of small circles: what the rabbit
+// dreams, rather than says.
+void BunnyActivity::drawBubble(const int y, const char* text, const bool thought, const int height,
+                               const int shiftX) const {
+  if (text == nullptr) return;
   constexpr int kWidth = 290;
-  constexpr int kHeight = 72;
   constexpr int kCorner = 10;
   constexpr int kTailLeft = 132;
+  constexpr int kThoughtTail = 60;  // from the bubble's left edge; the sleep bubble sits right of centre, over the head
   constexpr int kTailRight = 158;
-  const int x = (renderer.getScreenWidth() - kWidth) / 2;
-  const int b = y + kHeight;
+  const int x = (renderer.getScreenWidth() - kWidth) / 2 + shiftX;
+  const int b = y + height;
 
-  renderer.fillRect(x, y, kWidth, kHeight, false);
+  // White fill in the outline's own chamfered shape. A plain rectangle left white triangles outside the
+  // cut corners, which only shows where the bubble sits over dark art, such as the night window.
+  const int fillX[] = {x + kCorner,          x + kWidth - kCorner, x + kWidth, x + kWidth,
+                       x + kWidth - kCorner, x + kCorner,          x,          x};
+  const int fillY[] = {y, y, y + kCorner, b - kCorner, b, b, b - kCorner, y + kCorner};
+  renderer.fillPolygon(fillX, fillY, 8, false);
   renderer.drawLine(x + kCorner, y, x + kWidth - kCorner, y);
   renderer.drawLine(x, y + kCorner, x, b - kCorner);
   renderer.drawLine(x + kWidth, y + kCorner, x + kWidth, b - kCorner);
-  renderer.drawLine(x + kCorner, b, x + kTailLeft, b);
-  renderer.drawLine(x + kTailRight, b, x + kWidth - kCorner, b);
   renderer.drawLine(x, y + kCorner, x + kCorner, y);
   renderer.drawLine(x + kWidth - kCorner, y, x + kWidth, y + kCorner);
   renderer.drawLine(x, b - kCorner, x + kCorner, b);
   renderer.drawLine(x + kWidth, b - kCorner, x + kWidth - kCorner, b);
-  renderer.drawLine(x + kTailLeft, b, x + (kTailLeft + kTailRight) / 2, b + 20);
-  renderer.drawLine(x + (kTailLeft + kTailRight) / 2, b + 20, x + kTailRight, b);
+  if (thought) {
+    renderer.drawLine(x + kCorner, b, x + kWidth - kCorner, b);
+    // Three circles shrinking away from the bubble toward the rabbit: two rings, then a dot. Each has a white
+    // halo, as the trail runs over the busy art and would otherwise get lost in it.
+    struct Dot {
+      int dx, dy, d;
+    };
+    constexpr Dot kDots[] = {{kThoughtTail, 4, 12}, {kThoughtTail - 8, 21, 9}, {kThoughtTail - 14, 37, 6}};
+    for (const Dot& dot : kDots) {
+      renderer.fillRoundedRect(x + dot.dx - 2, b + dot.dy - 2, dot.d + 4, dot.d + 4, (dot.d + 4) / 2, Color::White);
+      renderer.fillRoundedRect(x + dot.dx, b + dot.dy, dot.d, dot.d, dot.d / 2, Color::Black);
+      if (dot.d >= 8) {
+        renderer.fillRoundedRect(x + dot.dx + 2, b + dot.dy + 2, dot.d - 4, dot.d - 4, (dot.d - 4) / 2, Color::White);
+      }
+    }
+  } else {
+    renderer.drawLine(x + kCorner, b, x + kTailLeft, b);
+    renderer.drawLine(x + kTailRight, b, x + kWidth - kCorner, b);
+    renderer.drawLine(x + kTailLeft, b, x + (kTailLeft + kTailRight) / 2, b + 20);
+    renderer.drawLine(x + (kTailLeft + kTailRight) / 2, b + 20, x + kTailRight, b);
+  }
 
-  UITheme::drawCenteredWrappedText(renderer, Rect{x + 10, y + 6, kWidth - 20, kHeight - 12}, UI_10_FONT_ID, message_,
-                                   2);
+  UITheme::drawCenteredWrappedText(renderer, Rect{x + 10, y + 6, kWidth - 20, height - 12}, UI_10_FONT_ID, text, 2);
 }
 
 void BunnyActivity::renderHome() {
   drawStats(bodyTop());
   drawRoomAndRabbit(roomY());
-  drawBubble(bubbleY());
+  drawBubble(bubbleY(), message_);
   drawActionBar(actionBarY());
   drawDay();
 }
@@ -1089,7 +1114,7 @@ void BunnyActivity::renderOuting() {
       drawOutingCharacter(235, false, true, false);
       bunnyscene::sparkle(renderer, 75, roomTop + 119, 8);
       bunnyscene::sparkle(renderer, 402, roomTop + 98, 7);
-      drawBubble(bubbleY());
+      drawBubble(bubbleY(), message_);
       break;
     case PetOutingPhase::Home:
     default:
@@ -1133,14 +1158,17 @@ void BunnyActivity::renderSleep() {
   const int fill = (sw - 86) * pet_.needs.energy / 100;
   if (fill > 0) renderer.fillRect(43, top + 73, fill, 12);
 
-  nest_.draw(renderer, (sw - nest_.width()) / 2, top + 110);
+  nest_.draw(renderer, (sw - nest_.width()) / 2, nestY());
+  // What it is dreaming, in a thought bubble over the rabbit's head. It covers part of the window but
+  // sits right of centre, so the moon stays visible, and its trail points down to the head.
+  // 44 centres its lower edge in the clear band between the nest art's window sill and sideboard top
+  // lines (rows 94 to 115), so it does not line up with either by accident.
+  drawBubble(nestY() + 44, dream_, true, 60, 45);
 
   const int y = wakeButtonY();
   renderer.fillRect(35, y, sw - 70, 76);
   renderer.drawCenteredText(UI_12_FONT_ID, y + (76 - renderer.getLineHeight(UI_12_FONT_ID)) / 2, "WAKE UP", false);
   renderer.drawCenteredText(UI_10_FONT_ID, y + 92, "RESTORES 6% ENERGY PER MINUTE");
-  // What it is dreaming, below the button.
-  if (dream_ != nullptr) renderer.drawCenteredText(UI_10_FONT_ID, y + 130, dream_);
 }
 
 void BunnyActivity::render(RenderLock&& lock) {

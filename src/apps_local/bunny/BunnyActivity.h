@@ -116,7 +116,8 @@ class BunnyActivity final : public Activity {
   void renderChoose();
   void renderEvolved();
   void renderSleep();
-  void drawBubble(int y) const;
+  void drawBubble(int y, const char* text, bool thought = false, int height = 72, int shiftX = 0) const;
+  int nestY() const;
   void drawStats(int y) const;
   void drawActionBar(int y) const;
   void drawRoomAndRabbit(int roomTop) const;

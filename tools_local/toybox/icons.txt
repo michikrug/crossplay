@@ -481,3 +481,8 @@ weather       = cloud-sun
 # was the literal pick and reads as Study's sibling at 32px; `chart-column`
 # carries axes that fill in at one bit.
 readingstats = chart-no-axes-column-increasing
+
+# BUNNY: the rabbit itself. It reads at 32px as a sitting rabbit with a tail; carrot and
+# egg were rendered beside it and were weaker, the egg being a plain oval with nothing
+# to say rabbit. Spliced into ToyboxIcons.h by hand per the warning at the top of this file.
+rabbit = rabbit

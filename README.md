@@ -26,7 +26,7 @@ devices with an 800x480 panel, capacitive touch and two physical buttons
 (three on the Sticky; the design uses the two shared buttons), and
 [CrossPoint](https://crosspointreader.com/) already makes them good at reading.
 CrossPlay is firmware that keeps all of that and adds the other things a screen
-that holds still is good at: **25 games and 12 apps**,
+that holds still is good at: **26 games and 11 apps**,
 spaced-repetition flashcards, comics, a read-later queue, and two devices that
 play together with nothing to set up.
 
@@ -65,7 +65,7 @@ the import lands a real pack instead of failing on an unreachable host.
 | **Knucklebones** | Cult of the Lamb's dice game. Matching dice multiply; yours destroy theirs.  |
 | **Minesweeper**  | Tap to dig, hold to flag, tap a finished number to chord its neighbours.     |
 | **Sudoku**       | Generated on the device and graded by the technique it needs, not the clues. |
-| **Picross**     | Fill the grid from the clues and a picture appears. Wrong fills lock in.     |
+| **Picross**      | Fill the grid from the clues and a picture appears. Wrong fills lock in.     |
 | **Sea Salt**     | Sea Salt & Paper: collect duos, bet on STOP or LAST CHANCE.                  |
 | **Toy Battle**   | Nine boards of bases and paths. Hold regions, take medals, solo or nearby.   |
 | **Forehead**     | Screen against your forehead, the room shouts clues, sixty seconds.          |
@@ -75,6 +75,7 @@ the import lands a real pack instead of failing on an unreachable host.
 | **Hex**          | Join your two edges before they join theirs. No captures, and no draws.      |
 | **Underhand**    | The 2017 cult card game: bribe, sacrifice, dodge the police, summon a god.   |
 | **Wordle**       | Six guesses for the day's word, with every past day in an archive.           |
+| **Bunny**        | A pet rabbit to feed, talk to and play with. It goes on outings.             |
 
 ### Apps
 
@@ -91,7 +92,6 @@ the import lands a real pack instead of failing on an unreachable host.
 | **RSS**         | The sites you read, newest first, as text. Feeds are added from a phone. |
 | **Weather**     | Today and the next six days for your city, read only when you open it.   |
 | **Reading Stats** | Minutes read a day, this week's total, your streak, and the books you finished this year. |
-| **Bunny** | A pet rabbit to feed, talk to and play with; tap it to pet it. It sometimes goes out for a few hours and comes back with a souvenir. It goes to sleep when you leave the app and wakes a little hungry, and its art lives on the card. |
 
 Don't want all of them? Tap GAMES or APPS at the top of the list on your device and
 untick what you don't play.

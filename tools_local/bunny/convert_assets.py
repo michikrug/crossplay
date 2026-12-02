@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Convert Sticky Bunny's generated art into per-asset .bin files for the SD card.
 
-Source: src/ui/assets/desktop_pet_assets.cpp from reTerminal_Sticky_Bunny (MIT).
+Source: src/ui/assets/desktop_pet_assets.cpp from reTerminal_Sticky_Bunny (MIT, Copyright (c) 2026
+limengdu; licence in src/apps_local/bunny/third_party/LICENSE-STICKY-BUNNY.txt).
 Output: <out>/<name>.bin, one per PixelAsset, named in snake_case
 (kSleepSceneA -> sleep_scene_a.bin).
 

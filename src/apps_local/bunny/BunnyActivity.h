@@ -1,7 +1,8 @@
 #pragma once
 
-// A virtual rabbit to look after. Ported from reTerminal Sticky Bunny (MIT,
-// https://github.com/limengdu/reTerminal_Sticky_Bunny); see its LICENSE.
+// A virtual rabbit to look after. Ported from reTerminal Sticky Bunny (MIT, Copyright (c) 2026 limengdu,
+// https://github.com/limengdu/reTerminal_Sticky_Bunny). Its licence and the notices for what it adapts
+// are in third_party/ beside this file; see also THIRD-PARTY-NOTICES.md.
 //
 // Pet state advances by wall-clock difference on open (no RTC wake-ups), so the
 // model in PetCore is plain logic with no hardware calls.

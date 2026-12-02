@@ -73,6 +73,27 @@ paging adapts its design: the page arithmetic in
 | WebSockets 2.7.3      | Markus Sattler  |
 | Arduino-wolfSSL 5.7.2 | wolfSSL Inc.    |
 
+## Ported from another project
+
+**Sticky Bunny**, MIT, Copyright (c) 2026 limengdu,
+[limengdu/reTerminal_Sticky_Bunny](https://github.com/limengdu/reTerminal_Sticky_Bunny).
+The Bunny app (`src/apps_local/bunny/`) is a port of its desktop pet: the pet
+core and its rules, the dialogue lines and their order, the idle, outing and
+sound rules, the outing line art, and its rabbit artwork, which
+`tools_local/bunny/convert_assets.py` turns into the one-bit files in
+`assets_local/bunny/` that are copied to the SD card. MIT requires its copyright
+and permission notice in copies and substantial portions, so the full text is at
+`src/apps_local/bunny/third_party/LICENSE-STICKY-BUNNY.txt`. The dialogue lines
+the port adds are this fork's own, not theirs.
+
+That pet core in turn adapts small parts of four other MIT projects: TamaPoke,
+esp32-artoria-tamagotchi, openclaw-tamagotchi and ESP32-TamaPetchi. Their
+notices, with the commits and what was used, are in
+`src/apps_local/bunny/third_party/NOTICE.md` (Sticky Bunny's own notice, copied
+unchanged), and their four licence texts are beside it as
+`LICENSE-TAMAPOKE.txt`, `LICENSE-ARTORIA.txt`,
+`LICENSE-OPENCLAW-TAMAGOTCHI.txt` and `LICENSE-TAMAPETCHI.txt`.
+
 ## Content on the SD card and in the browser build
 
 **xkcd**, by Randall Munroe, [CC BY-NC 2.5](https://xkcd.com/license.html). The

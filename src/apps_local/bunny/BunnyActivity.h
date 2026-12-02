@@ -9,6 +9,7 @@
 #include <memory>
 
 #include "../../activities/Activity.h"
+#include "../ui/ToyboxScreen.h"
 #include "BunnyArt.h"
 #include "BunnySound.h"
 #include "PetArt.h"
@@ -41,6 +42,7 @@ class BunnyActivity final : public Activity {
     Sleep,      // resting; energy comes back by the minute
     Outing,     // out for a walk, or just back from one
     Celebrate,  // a care-streak milestone
+    Settings,   // sound and animation, opened from the header gear
   };
 
   // Brings the pet up to `now`. `offline` marks the gap since the app was last
@@ -96,8 +98,13 @@ class BunnyActivity final : public Activity {
   bool onRabbit(int x, int y) const;
   // A short blink, ear twitch, look around or stretch now and then, while idle.
   void runIdleAnimation();
-  int switchRowY() const;
+  int bubbleY() const;
+  void drawDay() const;
   void toggleSwitch(bool soundSwitch);
+  void openSettings();
+  void closeSettings();
+  void settingsTapped(int x, int y);
+  void drawSettings() const;
   void tapEgg();
   void chooseTapped(int y);
   // Settles what is due after growth: a personality question, or growing up.
@@ -118,6 +125,7 @@ class BunnyActivity final : public Activity {
   PetStore store_;
   BunnyArt room_, nest_, rabbit_, rabbitMask_, feedIcon_, talkIcon_, playIcon_, loveIcon_;
   bool artOk_ = false;
+  toybox::Interactions interactions_;  // the header band registers its controls here
   Screen screen_ = Screen::Home;
   PetPose pose_ = PetPose::Idle;
   const char* message_ = nullptr;

@@ -5,6 +5,7 @@
 #include <Logging.h>
 #include <Memory.h>
 
+#include <algorithm>
 #include <cstdio>
 
 bool BunnyArt::load(const char* name) {
@@ -41,6 +42,19 @@ bool BunnyArt::load(const char* name) {
     LOG_ERR("BNY", "Short body: %s", path);
     return false;
   }
+  Ink ink{w, h, -1, -1};
+  const int stride = (w + 7) / 8;
+  for (int row = 0; row < h; ++row) {
+    for (int col = 0; col < w; ++col) {
+      if (!(buf[row * stride + (col >> 3)] & (0x80 >> (col & 7)))) continue;
+      ink.left = std::min(ink.left, col);
+      ink.right = std::max(ink.right, col);
+      ink.top = std::min(ink.top, row);
+      ink.bottom = std::max(ink.bottom, row);
+    }
+  }
+  // An empty bitmap has no ink; fall back to the whole box.
+  ink_ = ink.right < 0 ? Ink{0, 0, w - 1, h - 1} : ink;
   w_ = w;
   h_ = h;
   bits_ = std::move(buf);

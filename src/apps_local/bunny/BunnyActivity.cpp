@@ -13,6 +13,10 @@
 
 #include "../../components/UITheme.h"
 #include "../Shelf.h"
+#include "../ui/Toybox.h"
+#include "../ui/ToyboxFonts.h"
+#include "../ui/ToyboxIcons.h"
+#include "../ui/ToyboxTheme.h"
 #include "BunnyScene.h"
 #include "PetLifecycle.h"
 #include "PetLines.h"
@@ -20,9 +24,19 @@
 #include "PetTime.h"
 #include "fontIds.h"
 
+namespace fui = freeink::ui;
+
 namespace {
 
 constexpr int kMargin = 24;
+// The header gear's action, routed back through the band's own interaction table.
+constexpr freeink::ui::ActionId kActionSettings = 1;
+// Settings rows: one per switch, Toybox outlined rows with an ON/OFF chip.
+constexpr int kSettingsRowHeight = 92;
+constexpr int kSettingsRowGap = 12;
+constexpr int kSettingsRowPad = 18;
+constexpr int kChipWidth = 96;
+constexpr int kChipHeight = 48;
 constexpr int kGrowthSegments = 6;
 constexpr int kSegmentWidth = 39;
 constexpr int kSegmentGap = 4;
@@ -187,6 +201,7 @@ void BunnyActivity::onEnter() {
   // starts as soon as requestUpdate() runs below. Everything that changes them,
   // here and in loop(), happens under the same lock render() holds.
   RenderLock lock;
+  toybox::ensureFonts(renderer);
   store_.loadSettings(settings_);
   sound_.begin();
   sound_.setEnabled(settings_.sound);
@@ -247,13 +262,15 @@ void BunnyActivity::onExit() {
   Activity::onExit();
 }
 
-int BunnyActivity::bodyTop() const {
-  const auto& metrics = UITheme::getInstance().getMetrics();
-  return metrics.topPadding + metrics.headerHeight + metrics.verticalSpacing;
-}
+// The first row under the shared Toybox header band, so Bunny starts where every other app does.
+int BunnyActivity::bodyTop() const { return toybox::kBodyTop; }
 
 // Room sits below the speech bubble, which overlaps its top band.
-int BunnyActivity::roomY() const { return bodyTop() + 120; }
+// The room starts 20 px lower than the stat rows' end so the bubble, which overlaps the room's top
+// band, has air between it and the ENERGY row instead of touching it.
+int BunnyActivity::roomY() const { return bodyTop() + 140; }
+
+int BunnyActivity::bubbleY() const { return bodyTop() + 104; }
 
 int BunnyActivity::actionBarY() const { return roomY() + room_.height() + 12; }
 
@@ -400,8 +417,6 @@ void BunnyActivity::care(const int cell) {
   if (loadRabbit()) requestUpdate();
 }
 
-int BunnyActivity::switchRowY() const { return actionBarY() + 150; }
-
 void BunnyActivity::toggleSwitch(const bool soundSwitch) {
   if (soundSwitch) {
     settings_.sound = !settings_.sound;
@@ -418,6 +433,44 @@ void BunnyActivity::toggleSwitch(const bool soundSwitch) {
   }
   store_.saveSettings(settings_);
   requestUpdate();
+}
+
+// What the settings screen lists, top to bottom. SOUND is there only where there is a buzzer.
+// `soundSwitch` is the argument toggleSwitch() takes.
+struct SettingsRowInfo {
+  const char* label;
+  const char* caption;
+  bool soundSwitch;
+};
+constexpr SettingsRowInfo kSettingsRows[] = {
+    {"SOUND", "THE RABBIT'S VOICE ON THE BUZZER", true},
+    {"ANIMATION", "IDLE ACTIONS, TWO REDRAWS EACH", false},
+};
+
+void BunnyActivity::openSettings() {
+  screen_ = Screen::Settings;
+  requestUpdate();
+}
+
+void BunnyActivity::closeSettings() {
+  screen_ = Screen::Home;
+  requestUpdate();
+}
+
+// The one geometry both the drawing and the taps read.
+static int settingsRowY(const int index) { return toybox::kBodyTop + index * (kSettingsRowHeight + kSettingsRowGap); }
+
+void BunnyActivity::settingsTapped(const int x, const int y) {
+  (void)x;
+  int row = 0;
+  for (const SettingsRowInfo& info : kSettingsRows) {
+    if (info.soundSwitch && !sound_.available()) continue;
+    const int top = settingsRowY(row++);
+    if (y >= top && y < top + kSettingsRowHeight) {
+      toggleSwitch(info.soundSwitch);
+      return;
+    }
+  }
 }
 
 void BunnyActivity::runIdleAnimation() {
@@ -544,15 +597,21 @@ void BunnyActivity::loop() {
   // An app never names where Back goes; the shelf puts it back in whichever
   // folder opened it. See docs/shelf.md. The global back-swipe gesture arrives
   // as Button::Back too. Before the lock: leaving takes the lock itself.
-  if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+  const bool back = mappedInput.wasReleased(MappedInputManager::Button::Back);
+  if (back && screen_ != Screen::Settings) {
     shelf::leave(renderer, mappedInput);
     return;
   }
 
   // A repaint in flight holds the lock for the time it takes to draw; skip this tick
   // rather than stall input. The tap is read only after the lock, so it is not lost.
-  RenderLock lock(RenderLock::Mode::Try);
+  // Back out of Settings waits for the lock instead, so the release is never dropped.
+  RenderLock lock(back ? RenderLock::Mode::Blocking : RenderLock::Mode::Try);
   if (!lock.ownsLock()) return;
+  if (back) {
+    closeSettings();
+    return;
+  }
   int tapX = 0;
   int tapY = 0;
   const bool tapped = mappedInput.wasScreenTapped(tapX, tapY);
@@ -637,6 +696,9 @@ void BunnyActivity::loop() {
         }
       }
       break;
+    case Screen::Settings:
+      if (tapped) settingsTapped(tapX, tapY);
+      break;
     case Screen::Home:
       if (!artOk_) break;
       if (pose_ != PetPose::Idle && due(untilMs_)) {
@@ -668,15 +730,20 @@ void BunnyActivity::loop() {
           runIdleAnimation();
         }
       } else if (pose_ == PetPose::Idle && tapped) {
+        // The gear lives in the header band, which registered it when it was drawn.
+        fui::InputSnapshot input{};
+        input.touchReleased = true;
+        input.touchX = static_cast<int16_t>(tapX);
+        input.touchY = static_cast<int16_t>(tapY);
+        if (interactions_.route(input).action == kActionSettings) {
+          openSettings();
+          break;
+        }
         const int row = energyRowY();
         const bool onEnergy = tapX > renderer.getScreenWidth() / 2 && tapY >= row - 8 &&
                               tapY < row + renderer.getLineHeight(UI_12_FONT_ID) + 8;
         if (onEnergy && pet_.needs.energy < 100) {
           rest();
-        } else if (tapY >= switchRowY() - 8 && tapY < switchRowY() + renderer.getLineHeight(UI_10_FONT_ID) + 14) {
-          // The left half is sound (only where there is a buzzer), the right is animation.
-          const bool left = tapX < renderer.getScreenWidth() / 2;
-          if (!left || sound_.available()) toggleSwitch(left);
         } else if (tapY >= actionBarY() && tapY < actionBarY() + 142) {
           // An exhausted pet cannot be fed or played with; the same tap puts it to bed.
           const int cell = std::clamp(tapX * 3 / renderer.getScreenWidth(), 0, 2);
@@ -731,8 +798,14 @@ void BunnyActivity::drawStats(const int y) const {
   snprintf(text, sizeof(text), "LOVE %u", static_cast<unsigned>(pet_.bond));
   const int loveX = sw - kMargin - renderer.getTextWidth(UI_12_FONT_ID, text);
   renderer.drawText(UI_12_FONT_ID, loveX, y, text);
-  loveIcon_.draw(renderer, loveX - 8 - loveIcon_.width(),
-                 y + (renderer.getLineHeight(UI_12_FONT_ID) - loveIcon_.height()) / 2);
+  // The hearts' drawing is centred on the text's capitals and sits 10 px before it, by their ink and not
+  // by the bitmap boxes: the art has blank margins that put it 6 px high and 15 px away otherwise.
+  // 15 is where UI_12's capitals centre below the row's top (measured off a render); metricsFor() cannot
+  // say, as it only knows the Toybox cuts. Once the stats move to a Toybox cut this becomes a lookup.
+  constexpr int kCapMid = 15;
+  const int capMid = y + kCapMid;
+  const BunnyArt::Ink& heart = loveIcon_.ink();
+  loveIcon_.draw(renderer, loveX - 10 - (heart.right + 1), capMid - (heart.top + heart.bottom + 1) / 2);
 
   const int row2 = barY + kSegmentHeight + 16;
   snprintf(text, sizeof(text), "FULLNESS %u", static_cast<unsigned>(pet_.needs.food));
@@ -807,29 +880,60 @@ void BunnyActivity::drawBubble(const int y) const {
 }
 
 void BunnyActivity::renderHome() {
-  const int sw = renderer.getScreenWidth();
   drawStats(bodyTop());
   drawRoomAndRabbit(roomY());
-  drawBubble(bodyTop() + 84);
-  const int barY = actionBarY();
-  drawActionBar(barY);
+  drawBubble(bubbleY());
+  drawActionBar(actionBarY());
+  drawDay();
+}
 
-  const int rowY = switchRowY();
-  char day[16];
-  snprintf(day, sizeof(day), "DAY %u", static_cast<unsigned>(pet_.day));
-  renderer.drawText(UI_10_FONT_ID, (sw - renderer.getTextWidth(UI_10_FONT_ID, day)) / 2, rowY, day);
-
-  // The two switches, underlined like the other taps. Sound only where there is a buzzer.
-  const int underY = rowY + renderer.getLineHeight(UI_10_FONT_ID);
-  if (sound_.available()) {
-    const char* label = settings_.sound ? "SOUND ON" : "SOUND OFF";
-    renderer.drawText(UI_10_FONT_ID, kMargin, rowY, label);
-    renderer.drawLine(kMargin, underY, kMargin + renderer.getTextWidth(UI_10_FONT_ID, label), underY);
+// "DAY n" centred under the action bar, on the screens that have one.
+void BunnyActivity::drawDay() const {
+  char day[40];
+  // The date follows the day count when the clock has been set; an unset one would print a wrong date.
+  const time_t now = time(nullptr);
+  struct tm local{};
+  if (clockfloor::trusted(static_cast<int64_t>(now)) && localtime_r(&now, &local) != nullptr) {
+    snprintf(day, sizeof(day), "DAY %u  %04d-%02d-%02d", static_cast<unsigned>(pet_.day), local.tm_year + 1900,
+             local.tm_mon + 1, local.tm_mday);
+  } else {
+    snprintf(day, sizeof(day), "DAY %u", static_cast<unsigned>(pet_.day));
   }
-  const char* anim = settings_.animation ? "ANIMATION ON" : "ANIMATION OFF";
-  const int animW = renderer.getTextWidth(UI_10_FONT_ID, anim);
-  renderer.drawText(UI_10_FONT_ID, sw - kMargin - animW, rowY, anim);
-  renderer.drawLine(sw - kMargin - animW, underY, sw - kMargin, underY);
+  renderer.drawText(UI_10_FONT_ID, (renderer.getScreenWidth() - renderer.getTextWidth(UI_10_FONT_ID, day)) / 2,
+                    actionBarY() + 146, day);
+}
+
+// One outlined row per switch, the way the other Toybox apps list settings: the name and what it
+// does on the left, the state as a chip on the right (filled when on).
+void BunnyActivity::drawSettings() const {
+  const int sw = renderer.getScreenWidth();
+  int row = 0;
+  for (const SettingsRowInfo& info : kSettingsRows) {
+    if (info.soundSwitch && !sound_.available()) continue;
+    const bool on = info.soundSwitch ? settings_.sound : settings_.animation;
+    const int y = settingsRowY(row++);
+    renderer.drawRect(kMargin, y, sw - 2 * kMargin, kSettingsRowHeight, 2, true);
+
+    const int labelH = toybox::kUiCut.inkHeight;
+    const int captionH = toybox::kTileCut.inkHeight;
+    const int block = labelH + 10 + captionH;
+    const int top = y + (kSettingsRowHeight - block) / 2;
+    toybox::drawCapsCentered(renderer, toybox::kUiFontId, kMargin + kSettingsRowPad, top, labelH, info.label, true);
+    toybox::drawCapsCentered(renderer, toybox::kTileFontId, kMargin + kSettingsRowPad, top + labelH + 10, captionH,
+                             info.caption, true);
+
+    const int chipX = sw - kMargin - kSettingsRowPad - kChipWidth;
+    const int chipY = y + (kSettingsRowHeight - kChipHeight) / 2;
+    const char* text = on ? "ON" : "OFF";
+    if (on) {
+      renderer.fillRect(chipX, chipY, kChipWidth, kChipHeight, true);
+    } else {
+      renderer.drawRect(chipX, chipY, kChipWidth, kChipHeight, 2, true);
+    }
+    toybox::drawCapsCentered(renderer, toybox::kUiFontId,
+                             chipX + (kChipWidth - renderer.getTextWidth(toybox::kUiFontId, text)) / 2, chipY,
+                             kChipHeight, text, !on);
+  }
 }
 
 void BunnyActivity::renderEgg() {
@@ -985,7 +1089,7 @@ void BunnyActivity::renderOuting() {
       drawOutingCharacter(235, false, true, false);
       bunnyscene::sparkle(renderer, 75, roomTop + 119, 8);
       bunnyscene::sparkle(renderer, 402, roomTop + 98, 7);
-      drawBubble(bodyTop() + 84);
+      drawBubble(bubbleY());
       break;
     case PetOutingPhase::Home:
     default:
@@ -1014,10 +1118,7 @@ void BunnyActivity::renderOuting() {
   } else {
     drawActionBar(barY);
   }
-
-  char day[16];
-  snprintf(day, sizeof(day), "DAY %u", static_cast<unsigned>(pet_.day));
-  renderer.drawText(UI_10_FONT_ID, (sw - renderer.getTextWidth(UI_10_FONT_ID, day)) / 2, switchRowY(), day);
+  drawDay();
 }
 
 void BunnyActivity::renderSleep() {
@@ -1043,14 +1144,27 @@ void BunnyActivity::renderSleep() {
 }
 
 void BunnyActivity::render(RenderLock&& lock) {
-  const auto& metrics = UITheme::getInstance().getMetrics();
   const int sw = renderer.getScreenWidth();
   const int sh = renderer.getScreenHeight();
 
   renderer.clearScreen();
-  GUI.drawHeader(renderer, Rect{0, metrics.topPadding, sw, metrics.headerHeight}, petStageLabel(pet_));
+  fui::GfxRendererTarget target = toybox::makeTarget(renderer);
+  const fui::InputSnapshot noInput{};
+  toybox::Frame frame(target, target.deviceContext(), noInput, interactions_);
+  toybox::Screen screen(frame);
+  fui::HeaderProps header;
+  header.title = screen_ == Screen::Settings ? "SETTINGS" : petStageLabel(pet_);
+  header.borderEdges = fui::EdgesNone;
+  // The gear opens the settings from Home.
+  if (screen_ == Screen::Home) {
+    header.trailingIcon = fui::bitmapFromIcon(icon_go_settings_32);
+    header.trailingAction = kActionSettings;
+    header.trailingStyles = toybox::bandOutlineStyles();
+    header.trailingRadius = toybox::kPillRadius / 2;
+  }
+  toybox::headerBand(screen, header);
 
-  const bool needsArt = screen_ != Screen::Choose;
+  const bool needsArt = screen_ != Screen::Choose && screen_ != Screen::Settings;
   if (needsArt && !artOk_) {
     // Placeholder text until the i18n keys exist.
     UITheme::drawCenteredWrappedText(renderer, Rect{0, bodyTop(), sw, sh - bodyTop()}, UI_12_FONT_ID,
@@ -1074,6 +1188,9 @@ void BunnyActivity::render(RenderLock&& lock) {
       break;
     case Screen::Evolved:
       renderEvolved();
+      break;
+    case Screen::Settings:
+      drawSettings();
       break;
     case Screen::Sleep:
       renderSleep();
